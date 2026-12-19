@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import Header from "./components/Header";
 import Navbar from "./components/Navbar";
 import AdBanner from "./components/AdBanner";
@@ -22,6 +22,9 @@ const PRAYER_NAMES = {
   Isha: "العشاء",
 };
 
+const ALL_PRAYER_KEYS = ["Fajr", "Sunrise", "Dhuhr", "Asr", "Maghrib", "Isha"];
+const ADHAN_AUDIO_SRC = "./audio/adhan.mp3";
+
 function safeGetStorage(key, fallback) {
   try {
     const val = localStorage.getItem(key);
@@ -39,7 +42,64 @@ function safeSetStorage(key, value) {
   }
 }
 
+function safeReadJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function safeWriteJson(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // تجاهل أخطاء التخزين المحلي
+  }
+}
+
+function parseHoursMinutes(rawValue) {
+  if (!rawValue || typeof rawValue !== "string") return null;
+  const clean = rawValue.split(" ")[0].trim();
+  const [hStr, mStr] = clean.split(":");
+  const hours = Number(hStr);
+  const minutes = Number(mStr);
+  if (
+    Number.isNaN(hours) ||
+    Number.isNaN(minutes) ||
+    hours < 0 ||
+    hours > 23 ||
+    minutes < 0 ||
+    minutes > 59
+  ) {
+    return null;
+  }
+  return { hours, minutes };
+}
+
+function readDeviceScreen() {
+  const width = typeof window !== "undefined" ? window.innerWidth : 390;
+  const height = typeof window !== "undefined" ? window.innerHeight : 844;
+  const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+
+  const breakpoint =
+    width < 360 ? "xs" : width < 480 ? "sm" : width < 768 ? "md" : "lg";
+
+  return {
+    width,
+    height,
+    dpr,
+    physicalWidth: Math.round(width * dpr),
+    physicalHeight: Math.round(height * dpr),
+    isPortrait: height >= width,
+    isCompact: height < 680 || width < 360,
+    breakpoint,
+  };
+}
+
 export default function App() {
+  const [screen, setScreen] = useState(readDeviceScreen);
   const [showIntro, setShowIntro] = useState(true);
 
   const [activeTab, setActiveTab] = useState(() =>
@@ -73,6 +133,48 @@ export default function App() {
     countdown: "--:--:--",
   });
 
+  // إعدادات المؤذن والإشعارات لجميع أوقات الصلاة
+  const [adhanEnabled, setAdhanEnabled] = useState(
+    () => safeGetStorage("salatuk_adhan_enabled", "1") === "1"
+  );
+  const [mutedPrayers, setMutedPrayers] = useState(() =>
+    safeReadJson("salatuk_adhan_muted_prayers", {})
+  );
+  const [isPlayingAdhan, setIsPlayingAdhan] = useState(false);
+  const [activeAdhanAlert, setActiveAdhanAlert] = useState(null);
+  const [adhanAudioError, setAdhanAudioError] = useState("");
+  const [notificationPermission, setNotificationPermission] = useState(() =>
+    typeof Notification !== "undefined" ? Notification.permission : "unsupported"
+  );
+
+  const audioRef = useRef(null);
+  const triggeredTodayRef = useRef(new Set());
+
+  useEffect(() => {
+    const syncScreen = () => {
+      const next = readDeviceScreen();
+      setScreen(next);
+
+      if (typeof document !== "undefined") {
+        const root = document.documentElement;
+        root.style.setProperty("--app-vw", `${next.width}px`);
+        root.style.setProperty("--app-vh", `${next.height}px`);
+        root.style.setProperty("--app-dpr", String(next.dpr));
+        root.dataset.screenBreakpoint = next.breakpoint;
+        root.dataset.screenCompact = next.isCompact ? "1" : "0";
+      }
+    };
+
+    syncScreen();
+    window.addEventListener("resize", syncScreen);
+    window.addEventListener("orientationchange", syncScreen);
+
+    return () => {
+      window.removeEventListener("resize", syncScreen);
+      window.removeEventListener("orientationchange", syncScreen);
+    };
+  }, []);
+
   useEffect(() => {
     safeSetStorage("salatuk_active_tab", activeTab);
   }, [activeTab]);
@@ -88,6 +190,151 @@ export default function App() {
   useEffect(() => {
     safeSetStorage(LIVE_BG_MOTION_KEY, bgMotion ? "1" : "0");
   }, [bgMotion]);
+
+  useEffect(() => {
+    safeSetStorage("salatuk_adhan_enabled", adhanEnabled ? "1" : "0");
+  }, [adhanEnabled]);
+
+  useEffect(() => {
+    safeWriteJson("salatuk_adhan_muted_prayers", mutedPrayers);
+  }, [mutedPrayers]);
+
+  useEffect(() => {
+    if (typeof Audio === "undefined") return;
+    const audio = new Audio(ADHAN_AUDIO_SRC);
+    audio.preload = "auto";
+
+    const onPlay = () => {
+      setIsPlayingAdhan(true);
+      setAdhanAudioError("");
+    };
+    const onStop = () => {
+      setIsPlayingAdhan(false);
+    };
+    const onError = () => {
+      setIsPlayingAdhan(false);
+      setAdhanAudioError("تعذر تشغيل ملف الأذان ./audio/adhan.mp3");
+    };
+
+    audio.addEventListener("play", onPlay);
+    audio.addEventListener("ended", onStop);
+    audio.addEventListener("pause", onStop);
+    audio.addEventListener("error", onError);
+    audioRef.current = audio;
+
+    return () => {
+      audio.pause();
+      audio.removeEventListener("play", onPlay);
+      audio.removeEventListener("ended", onStop);
+      audio.removeEventListener("pause", onStop);
+      audio.removeEventListener("error", onError);
+      audioRef.current = null;
+    };
+  }, []);
+
+  const stopAdhan = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.pause();
+    audio.currentTime = 0;
+    setIsPlayingAdhan(false);
+  }, []);
+
+  const dismissAdhanAlert = useCallback(() => {
+    setActiveAdhanAlert(null);
+  }, []);
+
+  const requestNotificationPermission = useCallback(async () => {
+    if (typeof Notification === "undefined") {
+      setNotificationPermission("unsupported");
+      return "unsupported";
+    }
+    try {
+      const result = await Notification.requestPermission();
+      setNotificationPermission(result);
+      return result;
+    } catch {
+      return notificationPermission;
+    }
+  }, [notificationPermission]);
+
+  const togglePrayerMute = useCallback((prayerKey) => {
+    setMutedPrayers((prev) => ({
+      ...prev,
+      [prayerKey]: !prev[prayerKey],
+    }));
+  }, []);
+
+  const playAdhanForPrayer = useCallback(
+    async (prayerKey, customTimeLabel = "") => {
+      const prayerName = PRAYER_NAMES[prayerKey] || prayerKey;
+      setActiveAdhanAlert({
+        key: prayerKey,
+        name: prayerName,
+        time: customTimeLabel,
+        city,
+        timestamp: Date.now(),
+      });
+
+      if (
+        typeof Notification !== "undefined" &&
+        Notification.permission === "granted"
+      ) {
+        try {
+          new Notification(`حان وقت ${prayerName}`, {
+            body: customTimeLabel
+              ? `${prayerName} • ${customTimeLabel}${city ? ` (${city})` : ""}`
+              : `تنبيه مواقيت الصلاة - ${prayerName}`,
+            silent: false,
+          });
+        } catch {
+          // تجاهل في حال عدم دعم WebView للإشعارات المباشرة
+        }
+      }
+
+      const audio = audioRef.current;
+      if (!audio) return;
+
+      try {
+        audio.currentTime = 0;
+        await audio.play();
+      } catch {
+        setAdhanAudioError("اضغط على زر تشغيل الأذان لتفعيل الصوت على الجهاز");
+      }
+    },
+    [city]
+  );
+
+  useEffect(() => {
+    if (!timings || !adhanEnabled) return;
+
+    const checkPrayerSchedule = () => {
+      const now = new Date();
+      const dayKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+      const currentH = now.getHours();
+      const currentM = now.getMinutes();
+
+      for (const key of ALL_PRAYER_KEYS) {
+        if (mutedPrayers[key]) continue;
+
+        const parsed = parseHoursMinutes(timings[key]);
+        if (!parsed) continue;
+
+        if (parsed.hours === currentH && parsed.minutes === currentM) {
+          const triggerId = `${dayKey}:${key}`;
+          if (!triggeredTodayRef.current.has(triggerId)) {
+            triggeredTodayRef.current.add(triggerId);
+            playAdhanForPrayer(key, timings[key]);
+            break;
+          }
+        }
+      }
+    };
+
+    checkPrayerSchedule();
+    const intervalId = setInterval(checkPrayerSchedule, 15000);
+    return () => clearInterval(intervalId);
+  }, [timings, adhanEnabled, mutedPrayers, playAdhanForPrayer]);
 
   const applyAladhanData = useCallback((json, labelToSave) => {
     if (json?.code === 200 && json?.data?.timings) {
@@ -253,10 +500,35 @@ export default function App() {
     [fetchPrayerTimesByCoords]
   );
 
+  const pageProps = {
+    screen,
+    isCompact: screen.isCompact,
+    breakpoint: screen.breakpoint,
+  };
+
+  const adhanProps = {
+    adhanEnabled,
+    setAdhanEnabled,
+    mutedPrayers,
+    togglePrayerMute,
+    isPlayingAdhan,
+    activeAdhanAlert,
+    dismissAdhanAlert,
+    adhanAudioError,
+    notificationPermission,
+    requestNotificationPermission,
+    playAdhanForPrayer,
+    stopAdhan,
+    allPrayerKeys: ALL_PRAYER_KEYS,
+    prayerLabelsAr: PRAYER_NAMES,
+  };
+
   return (
     <div
       dir="rtl"
-      className="relative h-screen w-screen bg-slate-950 text-slate-100 overflow-hidden select-none"
+      data-breakpoint={screen.breakpoint}
+      data-compact={screen.isCompact ? "true" : "false"}
+      className="relative h-dvh w-full max-w-full bg-slate-950 text-slate-100 overflow-hidden select-none flex flex-col"
     >
       {showIntro && (
         <IntroPage
@@ -269,6 +541,7 @@ export default function App() {
           nextPrayerName={nextPrayer.name}
           nextPrayerCountdown={nextPrayer.countdown}
           onRetry={() => fetchPrayerTimes(city)}
+          {...pageProps}
         />
       )}
 
@@ -277,20 +550,76 @@ export default function App() {
         bgId={liveBg}
         speed={bgSpeed}
         motionEnabled={bgMotion}
+        screen={screen}
       />
 
       <Header
         city={city}
         hijriDate={dates.hijri}
         gregorianDate={dates.gregorian}
+        {...pageProps}
       />
 
-      <main className="relative z-10 h-full max-w-md mx-auto px-4 pt-16 pb-16 flex flex-col justify-between gap-1.5 overflow-hidden">
-        <AdBanner label="إعلان علوي (Header Ad)" />
+      {(activeAdhanAlert || isPlayingAdhan) && (
+        <div className="relative z-30 mx-auto mt-[calc(env(safe-area-inset-top)+3.75rem)] w-full max-w-md sm:max-w-lg px-3 sm:px-4 shrink-0">
+          <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-400/45 bg-emerald-950/90 px-3.5 py-2 text-xs text-emerald-100 shadow-xl backdrop-blur-md">
+            <div className="min-w-0">
+              <p className="font-extrabold text-emerald-300 truncate">
+                {activeAdhanAlert
+                  ? `حان الآن وقت ${activeAdhanAlert.name}`
+                  : "جاري تشغيل الأذان"}
+              </p>
+              {activeAdhanAlert?.time && (
+                <p
+                  className="text-[11px] text-emerald-200/80 font-mono"
+                  dir="ltr"
+                >
+                  {activeAdhanAlert.time}
+                </p>
+              )}
+            </div>
 
-        <div className="flex-1 min-h-0 flex flex-col justify-center overflow-hidden">
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isPlayingAdhan && (
+                <button
+                  type="button"
+                  onClick={stopAdhan}
+                  className="rounded-xl border border-rose-400/40 bg-rose-500/20 px-2.5 py-1 text-[11px] font-bold text-rose-200"
+                >
+                  إيقاف
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={dismissAdhanAlert}
+                className="rounded-xl border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-bold text-slate-200"
+              >
+                إغلاق
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <main
+        className={`relative z-10 flex-1 basis-0 w-full max-w-md sm:max-w-lg mx-auto px-3 sm:px-4 ${
+          activeAdhanAlert || isPlayingAdhan
+            ? "pt-2"
+            : "pt-[calc(env(safe-area-inset-top)+4.25rem)]"
+        } pb-[calc(env(safe-area-inset-bottom)+4.75rem)] flex flex-col justify-between min-h-0 ${
+          screen.isCompact ? "gap-1" : "gap-2"
+        }`}
+      >
+        <div className="shrink-0">
+          <AdBanner label="إعلان علوي (Header Ad)" {...pageProps} />
+        </div>
+
+        <div className="flex-1 basis-0 min-h-0 w-full flex flex-col overflow-y-auto overflow-x-hidden overscroll-contain">
           {activeTab === "home" && (
-            <HomePage onLocationChange={handleLocationSyncFromHome} />
+            <HomePage
+              onLocationChange={handleLocationSyncFromHome}
+              {...pageProps}
+            />
           )}
 
           {activeTab === "prayers" && (
@@ -303,10 +632,12 @@ export default function App() {
               loading={loading}
               error={error}
               timings={timings}
+              {...adhanProps}
+              {...pageProps}
             />
           )}
 
-          {activeTab === "tasbih" && <TasbihPage />}
+          {activeTab === "tasbih" && <TasbihPage {...pageProps} />}
 
           {activeTab === "live-bg" && (
             <LiveBgPage
@@ -316,14 +647,17 @@ export default function App() {
               onChangeSpeed={setBgSpeed}
               motionEnabled={bgMotion}
               onToggleMotion={setBgMotion}
+              {...pageProps}
             />
           )}
         </div>
 
-        <AdBanner label="إعلان سفلي (Footer Ad)" />
+        <div className="shrink-0">
+          <AdBanner label="إعلان سفلي (Footer Ad)" {...pageProps} />
+        </div>
       </main>
 
-      <Navbar activeTab={activeTab} setActiveTab={setActiveTab} />
+      <Navbar activeTab={activeTab} setActiveTab={setActiveTab} {...pageProps} />
     </div>
   );
 }

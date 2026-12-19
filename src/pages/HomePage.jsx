@@ -68,7 +68,7 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 9000) {
 
 const COMPASS_TICKS = Array.from({ length: 24 }, (_, idx) => idx * 15);
 
-export default function HomePage() {
+export default function HomePage({ onLocationChange, screen, isCompact }) {
   const [coords, setCoords] = useState(INITIAL_COORDS);
   const [qiblaBearing, setQiblaBearing] = useState(() =>
     calculateQiblaBearing(INITIAL_COORDS.lat, INITIAL_COORDS.lng)
@@ -91,7 +91,11 @@ export default function HomePage() {
   const [activePart, setActivePart] = useState(0);
   const [dragY, setDragY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
-  const [stageHeight, setStageHeight] = useState(430);
+  const [stageHeight, setStageHeight] = useState(() =>
+    typeof window !== "undefined"
+      ? Math.max(260, window.innerHeight - 220)
+      : 430
+  );
 
   const stageRef = useRef(null);
   const gestureRef = useRef({
@@ -111,9 +115,22 @@ export default function HomePage() {
     };
 
     syncStageHeight();
+
+    let observer;
+    if (typeof ResizeObserver !== "undefined" && stageRef.current) {
+      observer = new ResizeObserver(syncStageHeight);
+      observer.observe(stageRef.current);
+    }
+
     window.addEventListener("resize", syncStageHeight);
-    return () => window.removeEventListener("resize", syncStageHeight);
-  }, []);
+    window.addEventListener("orientationchange", syncStageHeight);
+
+    return () => {
+      if (observer) observer.disconnect();
+      window.removeEventListener("resize", syncStageHeight);
+      window.removeEventListener("orientationchange", syncStageHeight);
+    };
+  }, [screen?.width, screen?.height]);
 
   const fetchNearbyMasjids = useCallback(async (lat, lng) => {
     setLoadingMasjids(true);
@@ -188,14 +205,15 @@ export default function HomePage() {
       setQiblaBearing(calculateQiblaBearing(lat, lng));
       if (statusText) setGpsStatus(statusText);
       fetchNearbyMasjids(lat, lng);
+      onLocationChange?.({ lat, lng, label });
     },
-    [fetchNearbyMasjids]
+    [fetchNearbyMasjids, onLocationChange]
   );
 
   const requestLocation = useCallback(() => {
     if (!navigator.geolocation) {
       setGpsStatus("المتصفح لا يدعم GPS — ابحث باسم المدينة");
-      fetchNearbyMasjids(coords.lat, coords.lng);
+      fetchNearbyMasjids(INITIAL_COORDS.lat, INITIAL_COORDS.lng);
       return;
     }
 
@@ -212,11 +230,11 @@ export default function HomePage() {
       },
       () => {
         setGpsStatus("تعذر الوصول لـ GPS — أدخل مدينتك أو دولتك");
-        fetchNearbyMasjids(coords.lat, coords.lng);
+        fetchNearbyMasjids(INITIAL_COORDS.lat, INITIAL_COORDS.lng);
       },
       { enableHighAccuracy: true, timeout: 9000, maximumAge: 60000 }
     );
-  }, [applyLocationCoords, coords.lat, coords.lng, fetchNearbyMasjids]);
+  }, [applyLocationCoords, fetchNearbyMasjids]);
 
   useEffect(() => {
     requestLocation();
@@ -390,6 +408,17 @@ export default function HomePage() {
   const baseTranslateY = activePart === 0 ? 0 : -stageHeight;
   const combinedTranslateY = baseTranslateY + dragY;
 
+  // تحجيم البوصلة والخريطة تلقائياً حسب ارتفاع المسرح الفعلي وأبعاد الشاشة
+  const compactMode = Boolean(isCompact || screen?.isCompact || stageHeight < 390);
+  const compassSize = Math.max(
+    116,
+    Math.min(184, Math.round(stageHeight * (compactMode ? 0.31 : 0.36)))
+  );
+  const miniMapHeight = Math.max(
+    112,
+    Math.min(176, Math.round(stageHeight * (compactMode ? 0.28 : 0.34)))
+  );
+
   // إحداثيات نسبية على الخريطة المصغّرة (viewBox 0..200) مع موقع المستخدم في المركز (100, 100)
   const mappedMasjids = useMemo(() => {
     if (!masjids.length) return [];
@@ -433,17 +462,17 @@ export default function HomePage() {
         const t = e.changedTouches?.[0];
         endGesture(t?.clientY);
       }}
-      className="h-full flex flex-col gap-1.5 cursor-grab active:cursor-grabbing select-none overflow-hidden"
+      className="h-full w-full min-w-0 flex flex-col gap-1.5 cursor-grab active:cursor-grabbing select-none overflow-hidden"
     >
       {/* شريط علوي بأسهم واضحة لاتجاه السحب */}
       <div className="shrink-0 flex items-center justify-between px-3 py-1 rounded-full bg-white/[0.04] backdrop-blur-md border border-white/10 text-xs">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           <span
-            className={`w-2 h-2 rounded-full transition ${
+            className={`w-2 h-2 shrink-0 rounded-full transition ${
               activePart === 0 ? "bg-emerald-400 scale-125" : "bg-slate-600"
             }`}
           />
-          <span className="font-semibold text-slate-200 text-[11px]">
+          <span className="font-semibold text-slate-200 text-[11px] truncate">
             {activePart === 0
               ? "الجزء 1: الآية والبوصلة"
               : "الجزء 2: أقرب المساجد"}
@@ -453,7 +482,7 @@ export default function HomePage() {
         <button
           type="button"
           onClick={() => switchPart(activePart === 0 ? 1 : 0)}
-          className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-400/35 font-bold text-[11px] transition"
+          className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-400/35 font-bold text-[11px] transition shrink-0"
         >
           {activePart === 0 ? (
             <>
@@ -472,7 +501,7 @@ export default function HomePage() {
       {/* مسرح الجزأين المتصل */}
       <div
         ref={stageRef}
-        className="flex-1 min-h-0 relative overflow-hidden rounded-3xl"
+        className="flex-1 min-h-0 w-full relative overflow-hidden rounded-3xl"
       >
         <div
           style={{
@@ -489,18 +518,26 @@ export default function HomePage() {
             className="flex flex-col justify-between gap-1.5"
           >
             {/* بطاقة الآية الكريمة بخط أكبر وواضح */}
-            <div className="shrink-0 bg-white/[0.05] backdrop-blur-xl border border-emerald-300/20 rounded-2xl px-3.5 py-2 text-center shadow-xl shadow-black/30">
+            <div
+              className={`shrink-0 bg-white/[0.05] backdrop-blur-xl border border-emerald-300/20 rounded-2xl px-3 text-center shadow-xl shadow-black/30 ${
+                compactMode ? "py-1.5" : "px-3.5 py-2"
+              }`}
+            >
               <p className="text-[10px] text-emerald-400 font-semibold leading-tight mb-0.5">
                 سورة النساء • آية 103
               </p>
-              <p className="text-lg sm:text-xl font-black leading-snug text-white tracking-wide">
+              <p
+                className={`${
+                  compactMode ? "text-base" : "text-lg sm:text-xl"
+                } font-black leading-snug text-white tracking-wide`}
+              >
                 ﴿ إِنَّ الصَّلَاةَ كَانَتْ عَلَى الْمُؤْمِنِينَ كِتَابًا مَّوْقُوتًا ﴾
               </p>
             </div>
 
             {/* بطاقة بوصلة القبلة الاحترافية */}
             <div
-              className={`flex-1 min-h-0 backdrop-blur-xl border rounded-2xl px-3.5 py-2 text-center shadow-2xl flex flex-col justify-between transition-colors duration-300 ${
+              className={`flex-1 min-h-0 backdrop-blur-xl border rounded-2xl px-3 py-2 text-center shadow-2xl flex flex-col justify-between transition-colors duration-300 ${
                 isAligned
                   ? "bg-emerald-950/35 border-emerald-400/50 shadow-emerald-950/50"
                   : "bg-white/[0.04] border-white/15 shadow-black/30"
@@ -518,7 +555,7 @@ export default function HomePage() {
               </div>
 
               <div className="leading-tight">
-                <div className="flex items-center justify-center gap-2">
+                <div className="flex items-center justify-center gap-2 flex-wrap">
                   <h2 className="text-xs font-extrabold text-emerald-300">
                     بوصلة القبلة
                   </h2>
@@ -536,7 +573,7 @@ export default function HomePage() {
                       : `يساراً ${Math.round(Math.abs(signedDelta))}°`}
                   </span>
                 </div>
-                <p className="text-[10px] text-slate-400 mt-0.5">
+                <p className="text-[10px] text-slate-400 mt-0.5 truncate">
                   القبلة:{" "}
                   <span className="font-mono text-emerald-200">
                     {qiblaBearing.toFixed(1)}°
@@ -547,7 +584,8 @@ export default function HomePage() {
 
               {/* قرص البوصلة الزجاجي الدقيق مع تدريجات الزوايا */}
               <div
-                className={`relative w-40 h-40 sm:w-44 sm:h-44 mx-auto rounded-full bg-gradient-to-b from-white/[0.09] via-slate-900/50 to-black/50 backdrop-blur-md border shadow-inner flex items-center justify-center shrink-0 transition-all duration-300 ${
+                style={{ width: `${compassSize}px`, height: `${compassSize}px` }}
+                className={`relative mx-auto rounded-full bg-gradient-to-b from-white/[0.09] via-slate-900/50 to-black/50 backdrop-blur-md border shadow-inner flex items-center justify-center shrink-0 transition-all duration-300 ${
                   isAligned
                     ? "border-emerald-300/80 ring-4 ring-emerald-400/20"
                     : "border-white/20"
@@ -592,16 +630,16 @@ export default function HomePage() {
                   })}
                 </svg>
 
-                <span className="absolute top-2.5 text-[10px] font-extrabold text-emerald-300/90">
+                <span className="absolute top-2 text-[10px] font-extrabold text-emerald-300/90">
                   شمال
                 </span>
-                <span className="absolute bottom-2.5 text-[10px] font-bold text-slate-400">
+                <span className="absolute bottom-2 text-[10px] font-bold text-slate-400">
                   جنوب
                 </span>
-                <span className="absolute right-2.5 text-[10px] font-bold text-slate-400">
+                <span className="absolute right-2 text-[10px] font-bold text-slate-400">
                   شرق
                 </span>
-                <span className="absolute left-2.5 text-[10px] font-bold text-slate-400">
+                <span className="absolute left-2 text-[10px] font-bold text-slate-400">
                   غرب
                 </span>
 
@@ -612,7 +650,7 @@ export default function HomePage() {
                   }}
                   className="w-full h-full flex items-start justify-center"
                 >
-                  <div className="mt-4 flex flex-col items-center">
+                  <div className="mt-3.5 flex flex-col items-center">
                     <div
                       className={`w-0 h-0 border-l-[9px] border-l-transparent border-r-[9px] border-r-transparent border-b-[18px] transition-colors ${
                         isAligned
@@ -620,7 +658,7 @@ export default function HomePage() {
                           : "border-b-emerald-400 drop-shadow-[0_0_10px_rgba(52,211,153,0.75)]"
                       }`}
                     />
-                    <div className="w-1 h-10 bg-gradient-to-b from-emerald-300 via-emerald-500/60 to-transparent rounded-full" />
+                    <div className="w-1 h-8 bg-gradient-to-b from-emerald-300 via-emerald-500/60 to-transparent rounded-full" />
                   </div>
                 </div>
 
@@ -634,7 +672,7 @@ export default function HomePage() {
                   <button
                     type="button"
                     onClick={enableIosCompass}
-                    className="w-full py-1 px-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-400/30 text-[10px] font-semibold transition"
+                    className="w-full py-1 px-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-400/30 text-[10px] font-semibold transition truncate"
                   >
                     تفعيل مستشعر البوصلة (حرّك الجهاز على شكل 8 للمعايرة)
                   </button>
@@ -721,7 +759,10 @@ export default function HomePage() {
               </div>
 
               {/* الخريطة المصغّرة التفاعلية (Mini Map) */}
-              <div className="shrink-0 relative h-36 sm:h-40 rounded-2xl bg-slate-900/70 border border-white/10 overflow-hidden flex items-center justify-center">
+              <div
+                style={{ height: `${miniMapHeight}px` }}
+                className="shrink-0 relative rounded-2xl bg-slate-900/70 border border-white/10 overflow-hidden flex items-center justify-center"
+              >
                 <svg
                   viewBox="0 0 200 200"
                   className="w-full h-full"
