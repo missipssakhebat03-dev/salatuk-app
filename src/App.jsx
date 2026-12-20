@@ -3,6 +3,7 @@ import Header from "./components/Header";
 import Navbar from "./components/Navbar";
 import AdBanner from "./components/AdBanner";
 import IntroPage from "./components/IntroPage";
+import AdhanPage from "./pages/AdhanPage";
 import HomePage from "./pages/HomePage";
 import PrayerTimesPage from "./pages/PrayerTimesPage";
 import TasbihPage from "./pages/TasbihPage";
@@ -23,7 +24,24 @@ const PRAYER_NAMES = {
 };
 
 const ALL_PRAYER_KEYS = ["Fajr", "Sunrise", "Dhuhr", "Asr", "Maghrib", "Isha"];
+const ALARM_PRAYER_KEYS = ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"];
+const KNOWN_ALGERIAN_CITIES = new Set([
+  "makouda",
+  "tizi ouzou",
+  "algiers",
+  "boumerdes",
+  "boumerdès",
+  "bejaia",
+  "béjaïa",
+  "oran",
+  "constantine",
+  "annaba",
+  "setif",
+  "sétif",
+  "blida",
+]);
 const ADHAN_AUDIO_SRC = "./audio/adhan.mp3";
+const PENDING_ADHAN_KEY = "salatuk_pending_adhan_v1";
 
 function safeGetStorage(key, fallback) {
   try {
@@ -37,6 +55,14 @@ function safeGetStorage(key, fallback) {
 function safeSetStorage(key, value) {
   try {
     localStorage.setItem(key, value);
+  } catch {
+    // تجاهل أخطاء التخزين المحلي
+  }
+}
+
+function safeRemoveStorage(key) {
+  try {
+    localStorage.removeItem(key);
   } catch {
     // تجاهل أخطاء التخزين المحلي
   }
@@ -98,6 +124,86 @@ function readDeviceScreen() {
   };
 }
 
+function readExternalAdhanTrigger() {
+  try {
+    const params = new URLSearchParams(window.location.search || "");
+    const qPrayer = params.get("adhan");
+    const qTime = params.get("time") || "";
+    if (qPrayer) {
+      params.delete("adhan");
+      params.delete("time");
+      const nextQuery = params.toString();
+      const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash || ""}`;
+      window.history.replaceState({}, "", cleanUrl);
+      return { key: qPrayer, time: qTime };
+    }
+  } catch {
+    // تجاهل أخطاء قراءة الرابط
+  }
+
+  const pending = safeReadJson(PENDING_ADHAN_KEY, null);
+  if (pending && pending.key) {
+    safeRemoveStorage(PENDING_ADHAN_KEY);
+    return { key: pending.key, time: pending.time || "" };
+  }
+
+  return null;
+}
+
+async function detectInitialCoords() {
+  try {
+    const cap = window?.Capacitor;
+    if (cap?.isNativePlatform?.() && cap?.Plugins?.Geolocation) {
+      const geo = cap.Plugins.Geolocation;
+      if (geo.checkPermissions && geo.requestPermissions) {
+        const status = await geo.checkPermissions();
+        if (status?.location !== "granted" && status?.coarseLocation !== "granted") {
+          const req = await geo.requestPermissions();
+          if (req?.location !== "granted" && req?.coarseLocation !== "granted") {
+            return null;
+          }
+        }
+      }
+      if (geo.getCurrentPosition) {
+        const pos = await geo.getCurrentPosition({
+          enableHighAccuracy: true,
+          timeout: 9000,
+          maximumAge: 30000,
+        });
+        if (pos?.coords) {
+          return {
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+          };
+        }
+      }
+    }
+  } catch {
+    // الانتقال إلى Geolocation في المتصفح/WebView
+  }
+
+  if (!navigator?.geolocation) return null;
+
+  const tryPos = (options) =>
+    new Promise((resolve, reject) => {
+      navigator.geolocation.getCurrentPosition(
+        (p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude }),
+        reject,
+        options
+      );
+    });
+
+  try {
+    return await tryPos({ enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 });
+  } catch {
+    try {
+      return await tryPos({ enableHighAccuracy: false, timeout: 7000, maximumAge: 300000 });
+    } catch {
+      return null;
+    }
+  }
+}
+
 export default function App() {
   const [screen, setScreen] = useState(readDeviceScreen);
   const [showIntro, setShowIntro] = useState(true);
@@ -119,9 +225,10 @@ export default function App() {
   );
 
   const [city, setCity] = useState(() =>
-    safeGetStorage("salatuk_selected_city", "Makouda")
+    safeGetStorage("salatuk_selected_city", "")
   );
 
+  const [locationCoords, setLocationCoords] = useState(null);
   const [timings, setTimings] = useState(null);
   const [dates, setDates] = useState({ hijri: "", gregorian: "" });
   const [loading, setLoading] = useState(true);
@@ -149,6 +256,8 @@ export default function App() {
 
   const audioRef = useRef(null);
   const triggeredTodayRef = useRef(new Set());
+  const activeDayRef = useRef("");
+  const gpsInFlightRef = useRef(null);
 
   useEffect(() => {
     const syncScreen = () => {
@@ -268,6 +377,7 @@ export default function App() {
   const playAdhanForPrayer = useCallback(
     async (prayerKey, customTimeLabel = "") => {
       const prayerName = PRAYER_NAMES[prayerKey] || prayerKey;
+      setShowIntro(false);
       setActiveAdhanAlert({
         key: prayerKey,
         name: prayerName,
@@ -296,6 +406,7 @@ export default function App() {
       if (!audio) return;
 
       try {
+        audio.pause();
         audio.currentTime = 0;
         await audio.play();
       } catch {
@@ -305,12 +416,57 @@ export default function App() {
     [city]
   );
 
+  // فتح صفحة الأذان تلقائياً عند تشغيل التطبيق عبر إشعار/قفل الشاشة أو عودة الرؤية
+  useEffect(() => {
+    const consumeTrigger = () => {
+      const incoming = readExternalAdhanTrigger();
+      if (incoming?.key) {
+        playAdhanForPrayer(incoming.key, incoming.time);
+      }
+    };
+
+    consumeTrigger();
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        consumeTrigger();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [playAdhanForPrayer]);
+
+  // مزامنة مواقيت الصلاة مع منبهات أندرويد الأصلية لتعمل حتى عند إغلاق التطبيق أو انطفاء الشاشة
+  useEffect(() => {
+    if (!timings) return;
+    try {
+      const bridge = window?.SalatukNative;
+      if (!bridge || typeof bridge.syncPrayerAlarms !== "function") return;
+
+      const payload = adhanEnabled
+        ? ALARM_PRAYER_KEYS.filter((key) => !mutedPrayers[key] && timings[key]).map(
+            (key) => ({ key, time: timings[key] })
+          )
+        : [];
+
+      bridge.syncPrayerAlarms(JSON.stringify(payload));
+    } catch {
+      // تجاهل في المتصفح غير المزوّد بجسر أندرويد
+    }
+  }, [timings, adhanEnabled, mutedPrayers]);
+
   useEffect(() => {
     if (!timings || !adhanEnabled) return;
 
     const checkPrayerSchedule = () => {
       const now = new Date();
       const dayKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+      if (activeDayRef.current !== dayKey) {
+        activeDayRef.current = dayKey;
+        triggeredTodayRef.current.clear();
+      }
+
       const currentH = now.getHours();
       const currentM = now.getMinutes();
 
@@ -356,7 +512,10 @@ export default function App() {
   const fetchPrayerTimes = useCallback(
     async (targetInput) => {
       const cleanInput = String(targetInput || "").trim();
-      if (!cleanInput) return;
+      if (!cleanInput) {
+        setLoading(false);
+        return;
+      }
 
       setLoading(true);
       setError("");
@@ -372,17 +531,17 @@ export default function App() {
         const cityPart = parts[0] || cleanInput;
         const countryPart = parts[1] || "";
 
-        const isAlgeriaDefault =
+        const isAlgeria =
           countryPart.toLowerCase() === "algeria" ||
-          (!countryPart && cityPart.toLowerCase() === "makouda");
+          KNOWN_ALGERIAN_CITIES.has(cityPart.toLowerCase());
 
         const params = new URLSearchParams({ city: cityPart });
         if (countryPart) {
           params.set("country", countryPart);
-        } else if (isAlgeriaDefault) {
+        } else if (isAlgeria) {
           params.set("country", "Algeria");
         }
-        if (isAlgeriaDefault) {
+        if (isAlgeria) {
           params.set("method", "19");
         }
 
@@ -436,8 +595,106 @@ export default function App() {
     [applyAladhanData]
   );
 
+  const applyUnifiedLocation = useCallback(
+    async ({ lat, lng, label }) => {
+      if (
+        typeof lat !== "number" ||
+        typeof lng !== "number" ||
+        Number.isNaN(lat) ||
+        Number.isNaN(lng)
+      ) {
+        return;
+      }
+
+      let resolvedLabel = String(label || "").trim();
+      if (!resolvedLabel) {
+        try {
+          const res = await fetch(
+            `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(
+              lat
+            )}&lon=${encodeURIComponent(lng)}&zoom=10`
+          );
+          if (res.ok) {
+            const data = await res.json();
+            resolvedLabel =
+              data?.address?.city ||
+              data?.address?.town ||
+              data?.address?.village ||
+              data?.address?.county ||
+              data?.address?.state ||
+              `${lat.toFixed(2)}°, ${lng.toFixed(2)}°`;
+          }
+        } catch {
+          resolvedLabel = `${lat.toFixed(2)}°, ${lng.toFixed(2)}°`;
+        }
+      }
+
+      const unified = { lat, lng, label: resolvedLabel };
+      setLocationCoords(unified);
+      setCity(resolvedLabel);
+      safeSetStorage("salatuk_selected_city", resolvedLabel);
+      await fetchPrayerTimesByCoords(lat, lng, resolvedLabel);
+    },
+    [fetchPrayerTimesByCoords]
+  );
+
+  const refreshGlobalGps = useCallback(async () => {
+    if (gpsInFlightRef.current) {
+      return gpsInFlightRef.current;
+    }
+
+    const task = (async () => {
+      try {
+        const coords = await detectInitialCoords();
+        if (!coords) return null;
+        await applyUnifiedLocation({ lat: coords.lat, lng: coords.lng });
+        return coords;
+      } finally {
+        gpsInFlightRef.current = null;
+      }
+    })();
+
+    gpsInFlightRef.current = task;
+    return task;
+  }, [applyUnifiedLocation]);
+
+  const handleSelectCityOrCoords = useCallback(
+    (selection) => {
+      if (selection && typeof selection === "object") {
+        const { lat, lng, city: label } = selection;
+        if (typeof lat === "number" && typeof lng === "number") {
+          applyUnifiedLocation({ lat, lng, label });
+          return;
+        }
+        if (label) {
+          fetchPrayerTimes(label);
+        }
+        return;
+      }
+      fetchPrayerTimes(selection);
+    },
+    [applyUnifiedLocation, fetchPrayerTimes]
+  );
+
   useEffect(() => {
-    fetchPrayerTimes(city);
+    let active = true;
+
+    (async () => {
+      const gpsCoords = await refreshGlobalGps();
+      if (!active) return;
+
+      if (!gpsCoords) {
+        if (city) {
+          await fetchPrayerTimes(city);
+        } else {
+          setLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -493,13 +750,6 @@ export default function App() {
     fetchPrayerTimes(city);
   };
 
-  const handleLocationSyncFromHome = useCallback(
-    ({ lat, lng, label }) => {
-      fetchPrayerTimesByCoords(lat, lng, label);
-    },
-    [fetchPrayerTimesByCoords]
-  );
-
   const pageProps = {
     screen,
     isCompact: screen.isCompact,
@@ -545,6 +795,13 @@ export default function App() {
         />
       )}
 
+      <AdhanPage
+        alert={activeAdhanAlert}
+        isPlaying={isPlayingAdhan}
+        onStopAdhan={stopAdhan}
+        onClose={dismissAdhanAlert}
+      />
+
       {/* خلفية الظل الزمردي والنجوم البيضاء في كامل التطبيق */}
       <LiveBackgroundCanvas
         bgId={liveBg}
@@ -560,55 +817,12 @@ export default function App() {
         {...pageProps}
       />
 
-      {(activeAdhanAlert || isPlayingAdhan) && (
-        <div className="relative z-30 mx-auto mt-[calc(env(safe-area-inset-top)+3.75rem)] w-full max-w-md sm:max-w-lg px-3 sm:px-4 shrink-0">
-          <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-400/45 bg-emerald-950/90 px-3.5 py-2 text-xs text-emerald-100 shadow-xl backdrop-blur-md">
-            <div className="min-w-0">
-              <p className="font-extrabold text-emerald-300 truncate">
-                {activeAdhanAlert
-                  ? `حان الآن وقت ${activeAdhanAlert.name}`
-                  : "جاري تشغيل الأذان"}
-              </p>
-              {activeAdhanAlert?.time && (
-                <p
-                  className="text-[11px] text-emerald-200/80 font-mono"
-                  dir="ltr"
-                >
-                  {activeAdhanAlert.time}
-                </p>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {isPlayingAdhan && (
-                <button
-                  type="button"
-                  onClick={stopAdhan}
-                  className="rounded-xl border border-rose-400/40 bg-rose-500/20 px-2.5 py-1 text-[11px] font-bold text-rose-200"
-                >
-                  إيقاف
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={dismissAdhanAlert}
-                className="rounded-xl border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-bold text-slate-200"
-              >
-                إغلاق
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       <main
-        className={`relative z-10 flex-1 basis-0 w-full max-w-md sm:max-w-lg mx-auto px-3 sm:px-4 ${
-          activeAdhanAlert || isPlayingAdhan
-            ? "pt-2"
-            : "pt-[calc(env(safe-area-inset-top)+4.25rem)]"
-        } pb-[calc(env(safe-area-inset-bottom)+4.75rem)] flex flex-col justify-between min-h-0 ${
-          screen.isCompact ? "gap-1" : "gap-2"
-        }`}
+        className={`relative z-10 flex-1 basis-0 w-full max-w-md sm:max-w-lg mx-auto px-3 sm:px-4 pt-[calc(env(safe-area-inset-top)+4.25rem)] ${
+          screen.isCompact
+            ? "pb-[calc(env(safe-area-inset-bottom)+4.25rem)] gap-1"
+            : "pb-[calc(env(safe-area-inset-bottom)+4.75rem)] gap-2"
+        } flex flex-col justify-between min-h-0`}
       >
         <div className="shrink-0">
           <AdBanner label="إعلان علوي (Header Ad)" {...pageProps} />
@@ -617,7 +831,9 @@ export default function App() {
         <div className="flex-1 basis-0 min-h-0 w-full flex flex-col overflow-y-auto overflow-x-hidden overscroll-contain">
           {activeTab === "home" && (
             <HomePage
-              onLocationChange={handleLocationSyncFromHome}
+              locationCoords={locationCoords}
+              onRequestGps={refreshGlobalGps}
+              onLocationChange={applyUnifiedLocation}
               {...pageProps}
             />
           )}
@@ -626,8 +842,10 @@ export default function App() {
             <PrayerTimesPage
               city={city}
               setCity={setCity}
+              locationCoords={locationCoords}
+              onRequestGps={refreshGlobalGps}
               onSearch={handleSearch}
-              onSelectCity={fetchPrayerTimes}
+              onSelectCity={handleSelectCityOrCoords}
               nextPrayer={nextPrayer}
               loading={loading}
               error={error}

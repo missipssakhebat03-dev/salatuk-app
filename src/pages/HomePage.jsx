@@ -4,16 +4,37 @@ import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 const KAABA_LAT = 21.422487;
 const KAABA_LNG = 39.826206;
 
-// نقطة مرجعية محايدة أولية حتى يتم تحديد موقع المستخدم أو البحث عن مدينته
 const INITIAL_COORDS = {
   lat: KAABA_LAT,
   lng: KAABA_LNG,
   label: "مكة المكرمة • Makkah",
 };
 
+const LAST_LOCATION_STORAGE_KEY = "salatuk_last_coords_v1";
+
 // عتبة السحب العمودي القوي
 const HARD_SWIPE_DISTANCE = 85;
 const HARD_SWIPE_VELOCITY = 0.55;
+
+const OVERPASS_ENDPOINTS = [
+  "https://overpass-api.de/api/interpreter",
+  "https://overpass.kumi.systems/api/interpreter",
+  "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+];
+
+function normalizeAngle(deg) {
+  return ((deg % 360) + 360) % 360;
+}
+
+function getShortestSignedAngle(deg) {
+  const normalized = normalizeAngle(deg);
+  return normalized > 180 ? normalized - 360 : normalized;
+}
+
+function lerpAngle(current, target, factor) {
+  const diff = getShortestSignedAngle(target - current);
+  return normalizeAngle(current + diff * factor);
+}
 
 function calculateQiblaBearing(lat, lng) {
   const toRad = (deg) => (deg * Math.PI) / 180;
@@ -28,13 +49,7 @@ function calculateQiblaBearing(lat, lng) {
     Math.cos(lat1) * Math.sin(lat2) -
     Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
 
-  const bearing = toDeg(Math.atan2(y, x));
-  return (bearing + 360) % 360;
-}
-
-function getShortestSignedAngle(deg) {
-  const normalized = ((deg % 360) + 360) % 360;
-  return normalized > 180 ? normalized - 360 : normalized;
+  return normalizeAngle(toDeg(Math.atan2(y, x)));
 }
 
 // حساب المسافة بالكيلومتر بين نقطتين (Haversine)
@@ -56,7 +71,7 @@ function formatDistance(km) {
   return `${km.toFixed(2)} كم`;
 }
 
-async function fetchWithTimeout(url, options = {}, timeoutMs = 9000) {
+async function fetchWithTimeout(url, options = {}, timeoutMs = 8500) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -66,15 +81,153 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 9000) {
   }
 }
 
+function loadSavedLocation() {
+  try {
+    const raw = localStorage.getItem(LAST_LOCATION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      typeof parsed?.lat === "number" &&
+      typeof parsed?.lng === "number" &&
+      !Number.isNaN(parsed.lat) &&
+      !Number.isNaN(parsed.lng)
+    ) {
+      return {
+        lat: parsed.lat,
+        lng: parsed.lng,
+        label: parsed.label || `${parsed.lat.toFixed(2)}°, ${parsed.lng.toFixed(2)}°`,
+      };
+    }
+  } catch {
+    // تجاهل أخطاء التخزين المحلي
+  }
+  return null;
+}
+
+function saveLocation(coordsObj) {
+  try {
+    localStorage.setItem(LAST_LOCATION_STORAGE_KEY, JSON.stringify(coordsObj));
+  } catch {
+    // تجاهل أخطاء التخزين المحلي
+  }
+}
+
+async function getCapacitorPosition() {
+  try {
+    const cap = window?.Capacitor;
+    if (!cap || typeof cap.isNativePlatform !== "function" || !cap.isNativePlatform()) {
+      return null;
+    }
+    const geoPlugin = cap?.Plugins?.Geolocation;
+    if (!geoPlugin) return null;
+
+    if (typeof geoPlugin.checkPermissions === "function" && typeof geoPlugin.requestPermissions === "function") {
+      const perms = await geoPlugin.checkPermissions();
+      const fine = perms?.location;
+      const coarse = perms?.coarseLocation;
+      if (fine !== "granted" && coarse !== "granted") {
+        const req = await geoPlugin.requestPermissions();
+        if (req?.location !== "granted" && req?.coarseLocation !== "granted") {
+          throw new Error("LOCATION_PERMISSION_DENIED");
+        }
+      }
+    }
+
+    if (typeof geoPlugin.getCurrentPosition === "function") {
+      const pos = await geoPlugin.getCurrentPosition({
+        enableHighAccuracy: true,
+        timeout: 10000,
+        maximumAge: 30000,
+      });
+      if (pos?.coords) {
+        return {
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+        };
+      }
+    }
+  } catch (err) {
+    if (err?.message === "LOCATION_PERMISSION_DENIED") {
+      throw err;
+    }
+  }
+  return null;
+}
+
+function getBrowserPosition(options) {
+  return new Promise((resolve, reject) => {
+    if (!navigator?.geolocation) {
+      reject(new Error("NO_GEOLOCATION"));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) =>
+        resolve({
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+        }),
+      (err) => reject(err),
+      options
+    );
+  });
+}
+
+async function queryOverpassRadius(lat, lng, radiusMeters) {
+  const query = `[out:json][timeout:10];
+(
+  nwr["amenity"="place_of_worship"]["religion"="muslim"](around:${radiusMeters},${lat},${lng});
+  nwr["amenity"="mosque"](around:${radiusMeters},${lat},${lng});
+  nwr["building"="mosque"](around:${radiusMeters},${lat},${lng});
+);
+out center 25;`;
+
+  for (const endpoint of OVERPASS_ENDPOINTS) {
+    try {
+      const res = await fetchWithTimeout(
+        endpoint,
+        {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=UTF-8" },
+          body: query,
+        },
+        8500
+      );
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (Array.isArray(data?.elements)) {
+        return data.elements;
+      }
+    } catch {
+      // تجربة الخادم البديل التالي
+    }
+  }
+  return null;
+}
+
 const COMPASS_TICKS = Array.from({ length: 24 }, (_, idx) => idx * 15);
 
-export default function HomePage({ onLocationChange, screen, isCompact }) {
-  const [coords, setCoords] = useState(INITIAL_COORDS);
+export default function HomePage({
+  locationCoords,
+  onRequestGps,
+  onLocationChange,
+  screen,
+  isCompact,
+}) {
+  const initialLoc = locationCoords || loadSavedLocation() || INITIAL_COORDS;
+  const [coords, setCoords] = useState(initialLoc);
   const [qiblaBearing, setQiblaBearing] = useState(() =>
-    calculateQiblaBearing(INITIAL_COORDS.lat, INITIAL_COORDS.lng)
+    calculateQiblaBearing(initialLoc.lat, initialLoc.lng)
   );
+
+  // heading يمثل الاتجاه الممهد للعرض بسلاسة
   const [heading, setHeading] = useState(0);
-  const [gpsStatus, setGpsStatus] = useState("بانتظار تحديد الموقع...");
+  const targetHeadingRef = useRef(0);
+  const smoothedHeadingRef = useRef(0);
+  const manualOverrideRef = useRef(false);
+
+  const [gpsStatus, setGpsStatus] = useState(
+    locationCoords ? "متزامن مع GPS" : "بانتظار تحديد الموقع..."
+  );
   const [sensorActive, setSensorActive] = useState(false);
 
   // البحث العالمي بالمدينة أو الدولة
@@ -132,62 +285,92 @@ export default function HomePage({ onLocationChange, screen, isCompact }) {
     };
   }, [screen?.width, screen?.height]);
 
-  const fetchNearbyMasjids = useCallback(async (lat, lng) => {
-    setLoadingMasjids(true);
-    const radiusMeters = 5000;
+  // حلقة تنعيم حركة البوصلة لتقليل الاهتزاز وتفادي قفزة 0°/360°
+  useEffect(() => {
+    let rafId;
+    let lastUiCommit = 0;
 
-    try {
-      const query = `[out:json][timeout:9];(node["amenity"="place_of_worship"]["religion"="muslim"](around:${radiusMeters},${lat},${lng});way["amenity"="place_of_worship"]["religion"="muslim"](around:${radiusMeters},${lat},${lng}););out center 15;`;
-      const res = await fetchWithTimeout(
-        "https://overpass-api.de/api/interpreter",
-        {
-          method: "POST",
-          headers: { "Content-Type": "text/plain;charset=UTF-8" },
-          body: query,
-        },
-        9500
-      );
+    const tick = (now) => {
+      const current = smoothedHeadingRef.current;
+      const target = targetHeadingRef.current;
+      const diff = Math.abs(getShortestSignedAngle(target - current));
 
-      if (!res.ok) {
-        setMasjids([]);
-        setSelectedMasjidId(null);
-        setMasjidSourceNote("تعذر الوصول لبيانات الخريطة حالياً");
-        return;
+      if (diff > 0.25) {
+        const next = lerpAngle(current, target, 0.18);
+        smoothedHeadingRef.current = next;
+
+        if (now - lastUiCommit >= 45 || diff < 1.5) {
+          lastUiCommit = now;
+          setHeading(next);
+        }
       }
 
-      const data = await res.json();
-      const rawElements = Array.isArray(data?.elements) ? data.elements : [];
+      rafId = requestAnimationFrame(tick);
+    };
 
-      const parsed = rawElements
-        .map((el, idx) => {
-          const mLat = el.lat ?? el.center?.lat;
-          const mLng = el.lon ?? el.center?.lon;
-          if (typeof mLat !== "number" || typeof mLng !== "number") return null;
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, []);
 
-          const name =
-            el.tags?.["name:ar"] ||
-            el.tags?.name ||
-            el.tags?.["name:en"] ||
-            `مسجد قريب ${idx + 1}`;
+  const fetchNearbyMasjids = useCallback(async (lat, lng) => {
+    setLoadingMasjids(true);
+    const radiiMeters = [5000, 15000, 30000];
 
-          return {
-            id: String(el.id ?? `m-${idx}`),
-            name,
-            lat: mLat,
-            lng: mLng,
-            distKm: distanceKm(lat, lng, mLat, mLng),
-          };
-        })
-        .filter(Boolean)
-        .sort((a, b) => a.distKm - b.distKm)
-        .slice(0, 8);
+    try {
+      let hadNetworkResponse = false;
 
-      setMasjids(parsed);
-      setSelectedMasjidId(parsed[0]?.id ?? null);
+      for (const radius of radiiMeters) {
+        const elements = await queryOverpassRadius(lat, lng, radius);
+        if (!Array.isArray(elements)) continue;
+        hadNetworkResponse = true;
+
+        const seenKeys = new Set();
+        const parsed = elements
+          .map((el, idx) => {
+            const mLat = el.lat ?? el.center?.lat;
+            const mLng = el.lon ?? el.center?.lon;
+            if (typeof mLat !== "number" || typeof mLng !== "number") return null;
+
+            const name =
+              el.tags?.["name:ar"] ||
+              el.tags?.name ||
+              el.tags?.["name:en"] ||
+              el.tags?.["name:fr"] ||
+              `مسجد قريب ${idx + 1}`;
+
+            const dist = distanceKm(lat, lng, mLat, mLng);
+            const dedupeKey = `${name.trim().toLowerCase()}_${mLat.toFixed(3)}_${mLng.toFixed(3)}`;
+            if (seenKeys.has(dedupeKey)) return null;
+            seenKeys.add(dedupeKey);
+
+            return {
+              id: String(el.id ?? `m-${radius}-${idx}`),
+              name,
+              lat: mLat,
+              lng: mLng,
+              distKm: dist,
+            };
+          })
+          .filter(Boolean)
+          .sort((a, b) => a.distKm - b.distKm)
+          .slice(0, 8);
+
+        if (parsed.length > 0) {
+          setMasjids(parsed);
+          setSelectedMasjidId(parsed[0].id);
+          setMasjidSourceNote(
+            `خريطة حية (${Math.round(radius / 1000)} كم) • ${parsed.length} مساجد`
+          );
+          return;
+        }
+      }
+
+      setMasjids([]);
+      setSelectedMasjidId(null);
       setMasjidSourceNote(
-        parsed.length > 0
-          ? `خريطة حية • ${parsed.length} مساجد`
-          : "لا توجد مساجد مسجلة ضمن 5 كم"
+        hadNetworkResponse
+          ? "لا توجد مساجد مسجلة حتى 30 كم"
+          : "تعذر الوصول لخوادم الخريطة حالياً"
       );
     } catch {
       setMasjids([]);
@@ -199,47 +382,119 @@ export default function HomePage({ onLocationChange, screen, isCompact }) {
   }, []);
 
   const applyLocationCoords = useCallback(
-    (lat, lng, label, statusText) => {
+    (lat, lng, label, statusText, persist = true, notifyParent = true) => {
       const nextCoords = { lat, lng, label };
       setCoords(nextCoords);
       setQiblaBearing(calculateQiblaBearing(lat, lng));
       if (statusText) setGpsStatus(statusText);
+      if (persist) saveLocation(nextCoords);
       fetchNearbyMasjids(lat, lng);
-      onLocationChange?.({ lat, lng, label });
+      if (notifyParent) {
+        onLocationChange?.({ lat, lng, label });
+      }
     },
     [fetchNearbyMasjids, onLocationChange]
   );
 
-  const requestLocation = useCallback(() => {
-    if (!navigator.geolocation) {
-      setGpsStatus("المتصفح لا يدعم GPS — ابحث باسم المدينة");
-      fetchNearbyMasjids(INITIAL_COORDS.lat, INITIAL_COORDS.lng);
+  // مزامنة تلقائية مع الموقع الموحّد القادم من App.jsx
+  useEffect(() => {
+    if (
+      !locationCoords ||
+      typeof locationCoords.lat !== "number" ||
+      typeof locationCoords.lng !== "number"
+    ) {
+      return;
+    }
+    const label =
+      locationCoords.label ||
+      `${locationCoords.lat.toFixed(2)}°, ${locationCoords.lng.toFixed(2)}°`;
+    applyLocationCoords(
+      locationCoords.lat,
+      locationCoords.lng,
+      label,
+      "متزامن مع GPS",
+      true,
+      false
+    );
+  }, [locationCoords, applyLocationCoords]);
+
+  const requestLocation = useCallback(async () => {
+    if (onRequestGps) {
+      setGpsStatus("جاري تحديد موقعك عبر GPS...");
+      const res = await onRequestGps();
+      if (!res) {
+        setGpsStatus("تعذر الوصول لـ GPS — استخدم البحث بالمدينة أو تأكد من تفعيل الموقع");
+      }
       return;
     }
 
     setGpsStatus("جاري تحديد موقعك عبر GPS...");
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const { latitude, longitude } = pos.coords;
+
+    try {
+      const capPos = await getCapacitorPosition();
+      if (capPos) {
+        const { latitude, longitude } = capPos;
         applyLocationCoords(
           latitude,
           longitude,
           `${latitude.toFixed(2)}°, ${longitude.toFixed(2)}°`,
           "تم تحديد الموقع عبر GPS"
         );
-      },
-      () => {
-        setGpsStatus("تعذر الوصول لـ GPS — أدخل مدينتك أو دولتك");
-        fetchNearbyMasjids(INITIAL_COORDS.lat, INITIAL_COORDS.lng);
-      },
-      { enableHighAccuracy: true, timeout: 9000, maximumAge: 60000 }
-    );
-  }, [applyLocationCoords, fetchNearbyMasjids]);
+        return;
+      }
+    } catch (err) {
+      if (err?.message === "LOCATION_PERMISSION_DENIED") {
+        const fallback = loadSavedLocation() || INITIAL_COORDS;
+        setGpsStatus("تم رفض صلاحية الموقع — فعّلها من الإعدادات أو ابحث بمدينة");
+        applyLocationCoords(fallback.lat, fallback.lng, fallback.label, null, false);
+        return;
+      }
+    }
+
+    try {
+      const highAccPos = await getBrowserPosition({
+        enableHighAccuracy: true,
+        timeout: 9000,
+        maximumAge: 30000,
+      });
+      const { latitude, longitude } = highAccPos;
+      applyLocationCoords(
+        latitude,
+        longitude,
+        `${latitude.toFixed(2)}°, ${longitude.toFixed(2)}°`,
+        "تم تحديد الموقع عبر GPS"
+      );
+      return;
+    } catch {
+      // محاولة احتياطية سريعة بدقة قياسية
+    }
+
+    try {
+      const lowAccPos = await getBrowserPosition({
+        enableHighAccuracy: false,
+        timeout: 8000,
+        maximumAge: 300000,
+      });
+      const { latitude, longitude } = lowAccPos;
+      applyLocationCoords(
+        latitude,
+        longitude,
+        `${latitude.toFixed(2)}°, ${longitude.toFixed(2)}°`,
+        "تم تحديد الموقع تقريبياً"
+      );
+      return;
+    } catch {
+      const fallback = loadSavedLocation() || INITIAL_COORDS;
+      setGpsStatus("تعذر الوصول لـ GPS — استخدم البحث بالمدينة أو تأكد من تفعيل الموقع");
+      applyLocationCoords(fallback.lat, fallback.lng, fallback.label, null, false);
+    }
+  }, [onRequestGps, applyLocationCoords]);
 
   useEffect(() => {
+    if (onRequestGps) return;
     requestLocation();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [onRequestGps]);
 
   const handleCitySearch = async (e) => {
     e?.preventDefault?.();
@@ -269,7 +524,7 @@ export default function HomePage({ onLocationChange, screen, isCompact }) {
         const shortLabel =
           (first.display_name || q).split(",").slice(0, 2).join(", ").trim() ||
           q;
-        applyLocationCoords(lat, lng, shortLabel, "موقع محدد بالبحث");
+        applyLocationCoords(lat, lng, shortLabel, "موقع محدد بالبحث", true, true);
       } else {
         setGpsStatus("لم يتم العثور على الموقع المطلوب");
       }
@@ -284,17 +539,28 @@ export default function HomePage({ onLocationChange, screen, isCompact }) {
     const handleOrientation = (event) => {
       let compassHeading = null;
 
-      if (typeof event.webkitCompassHeading === "number") {
-        compassHeading = event.webkitCompassHeading;
-      } else if (event.absolute && typeof event.alpha === "number") {
-        compassHeading = (360 - event.alpha) % 360;
-      } else if (typeof event.alpha === "number") {
-        compassHeading = (360 - event.alpha) % 360;
+      if (typeof event.webkitCompassHeading === "number" && !Number.isNaN(event.webkitCompassHeading)) {
+        compassHeading = normalizeAngle(event.webkitCompassHeading);
+      } else if (typeof event.alpha === "number" && !Number.isNaN(event.alpha)) {
+        const screenAngle =
+          typeof window.screen?.orientation?.angle === "number"
+            ? window.screen.orientation.angle
+            : typeof window.orientation === "number"
+            ? window.orientation
+            : 0;
+        compassHeading = normalizeAngle(360 - event.alpha + screenAngle);
       }
 
-      if (compassHeading !== null && !Number.isNaN(compassHeading)) {
-        setHeading(compassHeading);
-        setSensorActive(true);
+      if (compassHeading === null) return;
+
+      manualOverrideRef.current = false;
+      setSensorActive(true);
+
+      const deltaFromTarget = Math.abs(
+        getShortestSignedAngle(compassHeading - targetHeadingRef.current)
+      );
+      if (deltaFromTarget >= 1.2) {
+        targetHeadingRef.current = compassHeading;
       }
     };
 
@@ -389,7 +655,6 @@ export default function HomePage({ onLocationChange, screen, isCompact }) {
     [activePart, switchPart]
   );
 
-  // تنظيف مستمعات الماوس العامة بأمان عبر useEffect
   useEffect(() => {
     const onMouseMove = (e) => moveGesture(e.clientY);
     const onMouseUp = (e) => endGesture(e.clientY);
@@ -402,13 +667,12 @@ export default function HomePage({ onLocationChange, screen, isCompact }) {
     };
   }, [moveGesture, endGesture]);
 
-  const pointerRotation = (qiblaBearing - heading + 360) % 360;
+  const pointerRotation = normalizeAngle(qiblaBearing - heading);
   const signedDelta = getShortestSignedAngle(pointerRotation);
   const isAligned = Math.abs(signedDelta) <= 4;
   const baseTranslateY = activePart === 0 ? 0 : -stageHeight;
   const combinedTranslateY = baseTranslateY + dragY;
 
-  // تحجيم البوصلة والخريطة تلقائياً حسب ارتفاع المسرح الفعلي وأبعاد الشاشة
   const compactMode = Boolean(isCompact || screen?.isCompact || stageHeight < 390);
   const compassSize = Math.max(
     116,
@@ -419,7 +683,6 @@ export default function HomePage({ onLocationChange, screen, isCompact }) {
     Math.min(176, Math.round(stageHeight * (compactMode ? 0.28 : 0.34)))
   );
 
-  // إحداثيات نسبية على الخريطة المصغّرة (viewBox 0..200) مع موقع المستخدم في المركز (100, 100)
   const mappedMasjids = useMemo(() => {
     if (!masjids.length) return [];
     const maxDist = Math.max(0.6, ...masjids.map((m) => m.distKm));
@@ -578,7 +841,7 @@ export default function HomePage({ onLocationChange, screen, isCompact }) {
                   <span className="font-mono text-emerald-200">
                     {qiblaBearing.toFixed(1)}°
                   </span>{" "}
-                  - <span className="text-slate-300">{coords.label}</span>
+                  • <span className="text-slate-300">{coords.label}</span>
                 </p>
               </div>
 
@@ -646,9 +909,8 @@ export default function HomePage({ onLocationChange, screen, isCompact }) {
                 <div
                   style={{
                     transform: `rotate(${pointerRotation}deg)`,
-                    transition: "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
                   }}
-                  className="w-full h-full flex items-start justify-center"
+                  className="w-full h-full flex items-start justify-center will-change-transform"
                 >
                   <div className="mt-3.5 flex flex-col items-center">
                     <div
@@ -691,8 +953,12 @@ export default function HomePage({ onLocationChange, screen, isCompact }) {
                     max="359"
                     value={Math.round(heading)}
                     onChange={(e) => {
+                      const val = normalizeAngle(Number(e.target.value));
+                      manualOverrideRef.current = true;
+                      targetHeadingRef.current = val;
+                      smoothedHeadingRef.current = val;
                       setSensorActive(true);
-                      setHeading(Number(e.target.value));
+                      setHeading(val);
                     }}
                     className="w-full h-1.5 accent-emerald-400 cursor-pointer"
                   />
@@ -745,7 +1011,7 @@ export default function HomePage({ onLocationChange, screen, isCompact }) {
                     type="text"
                     value={cityQuery}
                     onChange={(e) => setCityQuery(e.target.value)}
-                    placeholder="ابحث عن مدينة أو دولة (مثال: Paris, Cairo)..."
+                    placeholder="ابحث عن مدينة أو دولة (مثال: Boumerdes, Algiers, Paris)..."
                     className="flex-1 min-w-0 px-2.5 py-1 rounded-xl bg-slate-950/60 border border-white/10 text-[11px] text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400/50"
                   />
                   <button

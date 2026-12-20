@@ -10,7 +10,7 @@ const PRAYER_NAMES = {
 };
 
 const PRAYER_ORDER = ["Fajr", "Sunrise", "Dhuhr", "Asr", "Maghrib", "Isha"];
-const QUICK_CITIES = ["Makouda", "Tizi Ouzou", "Algiers", "Bejaia", "Oran"];
+const QUICK_CITIES = ["Tizi Ouzou", "Algiers", "Boumerdes", "Bejaia", "Oran"];
 const ADHAN_AUDIO_SRC = "./audio/adhan.mp3";
 
 const HARD_SWIPE_DISTANCE = 85;
@@ -43,14 +43,85 @@ function playSoftChime() {
     gain.connect(ctx.destination);
     osc.start();
     osc.stop(ctx.currentTime + 0.6);
+    osc.onended = () => {
+      ctx.close().catch(() => {});
+    };
   } catch {
     // تجاهل إذا منع المتصفح تشغيل الصوت
+  }
+}
+
+async function fetchJsonWithTimeout(url, timeoutMs = 7000) {
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } finally {
+    clearTimeout(id);
+  }
+}
+
+async function resolveNativeOrBrowserCoords() {
+  try {
+    const cap = window?.Capacitor;
+    if (cap?.isNativePlatform?.() && cap?.Plugins?.Geolocation) {
+      const geo = cap.Plugins.Geolocation;
+      if (geo.checkPermissions && geo.requestPermissions) {
+        const status = await geo.checkPermissions();
+        if (status?.location !== "granted" && status?.coarseLocation !== "granted") {
+          const req = await geo.requestPermissions();
+          if (req?.location !== "granted" && req?.coarseLocation !== "granted") {
+            return null;
+          }
+        }
+      }
+      if (geo.getCurrentPosition) {
+        const pos = await geo.getCurrentPosition({
+          enableHighAccuracy: true,
+          timeout: 9000,
+          maximumAge: 30000,
+        });
+        if (pos?.coords) {
+          return {
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+          };
+        }
+      }
+    }
+  } catch {
+    // الانتقال للـ WebView Geolocation
+  }
+
+  if (!navigator?.geolocation) return null;
+
+  const tryPos = (options) =>
+    new Promise((resolve, reject) => {
+      navigator.geolocation.getCurrentPosition(
+        (p) => resolve({ latitude: p.coords.latitude, longitude: p.coords.longitude }),
+        reject,
+        options
+      );
+    });
+
+  try {
+    return await tryPos({ enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 });
+  } catch {
+    try {
+      return await tryPos({ enableHighAccuracy: false, timeout: 7000, maximumAge: 300000 });
+    } catch {
+      return null;
+    }
   }
 }
 
 export default function PrayerTimesPage({
   city,
   setCity,
+  locationCoords,
+  onRequestGps,
   onSearch,
   onSelectCity,
   nextPrayer,
@@ -60,8 +131,6 @@ export default function PrayerTimesPage({
   screen,
   isCompact,
 }) {
-  // 0 = الجزء الأول ظاهر والجزء الثاني مخفي في الأسفل
-  // 1 = الجزء الثاني ظاهر والجزء الأول مختفٍ في الأعلى
   const [activePart, setActivePart] = useState(0);
   const [dragY, setDragY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
@@ -74,6 +143,7 @@ export default function PrayerTimesPage({
   const [mutedPrayers, setMutedPrayers] = useState({});
   const [playingAdhan, setPlayingAdhan] = useState(false);
   const [adhanNotice, setAdhanNotice] = useState("");
+  const [gpsNotice, setGpsNotice] = useState("");
   const [notifPermission, setNotifPermission] = useState(() =>
     typeof Notification !== "undefined" ? Notification.permission : "unsupported"
   );
@@ -81,16 +151,25 @@ export default function PrayerTimesPage({
   const [locating, setLocating] = useState(false);
   const [progressPercent, setProgressPercent] = useState(0);
   const [elapsedLabel, setElapsedLabel] = useState("0% مضى من الفترة");
-  const [alertedKey, setAlertedKey] = useState("");
 
   const stageRef = useRef(null);
   const audioRef = useRef(null);
+  const lastAlertedRef = useRef("");
+  const autoLocatedRef = useRef(false);
   const gestureRef = useRef({
     active: false,
     startY: 0,
     startTime: 0,
     lastY: 0,
   });
+
+  // مزامنة اسم الموقع مع locationCoords الموحّد من App.jsx
+  useEffect(() => {
+    if (locationCoords?.label) {
+      setCity(locationCoords.label);
+      setGpsNotice("");
+    }
+  }, [locationCoords, setCity]);
 
   useEffect(() => {
     const syncStageHeight = () => {
@@ -153,7 +232,7 @@ export default function PrayerTimesPage({
 
   const triggerPrayerNotificationAndAdhan = useCallback(
     async (prayerKey, prayerTime = "") => {
-      if (mutedPrayers[prayerKey]) return;
+      if (!prayerKey || mutedPrayers[prayerKey]) return;
 
       const label = PRAYER_NAMES[prayerKey] || prayerKey;
 
@@ -172,6 +251,7 @@ export default function PrayerTimesPage({
 
       if (adhanAudioEnabled && audioRef.current) {
         try {
+          audioRef.current.pause();
           audioRef.current.currentTime = 0;
           await audioRef.current.play();
           return;
@@ -245,11 +325,15 @@ export default function PrayerTimesPage({
     setProgressPercent(pct);
     setElapsedLabel(`${pct}% مضى من الفترة`);
 
-    if (nextPrayer.countdown === "00:00:00" && alertedKey !== nextPrayer.key) {
-      setAlertedKey(nextPrayer.key);
+    const alertSignature = `${now.toDateString()}_${nextPrayer.key}`;
+    if (
+      nextPrayer.countdown === "00:00:00" &&
+      lastAlertedRef.current !== alertSignature
+    ) {
+      lastAlertedRef.current = alertSignature;
       triggerPrayerNotificationAndAdhan(nextPrayer.key, nextPrayer.time);
     }
-  }, [timings, nextPrayer, alertedKey, triggerPrayerNotificationAndAdhan]);
+  }, [timings, nextPrayer, triggerPrayerNotificationAndAdhan]);
 
   const switchPart = useCallback((nextIdx) => {
     setActivePart(nextIdx);
@@ -260,7 +344,7 @@ export default function PrayerTimesPage({
 
   const beginGesture = (clientY, targetEl) => {
     const tag = targetEl?.tagName;
-    if (tag === "INPUT" || tag === "BUTTON" || tag === "LABEL") return;
+    if (tag === "INPUT" || tag === "BUTTON" || tag === "LABEL" || tag === "A") return;
 
     gestureRef.current = {
       active: true,
@@ -296,13 +380,11 @@ export default function PrayerTimesPage({
         Math.abs(deltaY) >= HARD_SWIPE_DISTANCE ||
         (Math.abs(deltaY) >= 45 && velocity >= HARD_SWIPE_VELOCITY);
 
-      // سحب قوي للأعلى -> الجزء الأول يختفي في الأعلى والجزء الثاني يظهر
       if (qualifiesAsHardSwipe && deltaY < 0 && activePart === 0) {
         switchPart(1);
         return;
       }
 
-      // سحب قوي للأسفل -> الجزء الثاني يختفي في الأسفل والجزء الأول يظهر من الأعلى
       if (qualifiesAsHardSwipe && deltaY > 0 && activePart === 1) {
         switchPart(0);
         return;
@@ -326,44 +408,58 @@ export default function PrayerTimesPage({
   }, [moveGesture, endGesture]);
 
   const handleQuickCity = (presetCity) => {
+    setGpsNotice("");
     setCity(presetCity);
     onSelectCity?.(presetCity);
   };
 
-  const handleUseGps = () => {
-    if (!navigator.geolocation || locating) return;
+  const handleUseGps = useCallback(async () => {
+    if (locating) return;
     setLocating(true);
+    setGpsNotice("");
 
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        try {
-          const { latitude, longitude } = pos.coords;
-          const res = await fetch(
-            `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}&zoom=10`
-          );
-          const data = await res.json();
-          const detectedCity =
-            data?.address?.city ||
-            data?.address?.town ||
-            data?.address?.village ||
-            data?.address?.state ||
-            "Makouda";
-
-          setCity(detectedCity);
-          onSelectCity?.(detectedCity);
-        } catch {
-          setCity("Makouda");
-          onSelectCity?.("Makouda");
-        } finally {
-          setLocating(false);
+    try {
+      if (onRequestGps) {
+        const res = await onRequestGps();
+        if (!res) {
+          setGpsNotice("تعذر تحديد موقعك تلقائياً — فعّل GPS أو اكتب اسم مدينتك");
         }
-      },
-      () => {
-        setLocating(false);
-      },
-      { enableHighAccuracy: true, timeout: 8000 }
-    );
-  };
+        return;
+      }
+
+      const pos = await resolveNativeOrBrowserCoords();
+      if (!pos) {
+        setGpsNotice("تعذر تحديد موقعك تلقائياً — فعّل GPS أو اكتب اسم مدينتك");
+        return;
+      }
+
+      const { latitude, longitude } = pos;
+      const data = await fetchJsonWithTimeout(
+        `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}&zoom=10`
+      );
+      const detectedCity =
+        data?.address?.city ||
+        data?.address?.town ||
+        data?.address?.village ||
+        data?.address?.county ||
+        data?.address?.state ||
+        `${latitude.toFixed(2)}°, ${longitude.toFixed(2)}°`;
+
+      setCity(detectedCity);
+      onSelectCity?.({ city: detectedCity, lat: latitude, lng: longitude });
+    } catch {
+      setGpsNotice("تعذر جلب الموقع أو المواقيت — حاول مجدداً أو ابحث بالمدينة");
+    } finally {
+      setLocating(false);
+    }
+  }, [locating, onRequestGps, onSelectCity, setCity]);
+
+  useEffect(() => {
+    if (onRequestGps) return;
+    if (autoLocatedRef.current) return;
+    autoLocatedRef.current = true;
+    handleUseGps();
+  }, [onRequestGps, handleUseGps]);
 
   const compactMode = Boolean(isCompact || screen?.isCompact || stageHeight < 420);
   const baseTranslateY = activePart === 0 ? 0 : -stageHeight;
@@ -389,7 +485,6 @@ export default function PrayerTimesPage({
       }}
       className="h-full w-full min-w-0 flex flex-col gap-2 cursor-grab active:cursor-grabbing select-none overflow-hidden"
     >
-      {/* شريط علوي بأسهم واضحة لتوضيح اتجاه السحب للأعلى أو للأسفل */}
       <div className="shrink-0 flex items-center justify-between px-3.5 py-2 rounded-full bg-white/[0.04] backdrop-blur-md border border-white/10 text-xs">
         <div className="flex items-center gap-2 min-w-0">
           <span
@@ -421,7 +516,6 @@ export default function PrayerTimesPage({
         </button>
       </div>
 
-      {/* مسرح الصفحة المتصلة من جزأين */}
       <div
         ref={stageRef}
         style={{ height: `${stageHeight}px` }}
@@ -436,7 +530,6 @@ export default function PrayerTimesPage({
           }}
           className="w-full"
         >
-          {/* الجزء الأول: يظهر أولاً، ويختفي نحو الأعلى عند السحب للأعلى */}
           <section
             style={{ height: `${stageHeight}px` }}
             className="flex flex-col justify-between gap-2 overflow-y-auto"
@@ -447,7 +540,7 @@ export default function PrayerTimesPage({
                   type="text"
                   value={city}
                   onChange={(e) => setCity(e.target.value)}
-                  placeholder="ابحث عن مدينة (مثال: Makouda أو Tizi Ouzou)"
+                  placeholder="ابحث عن مدينتك أو اترك GPS يحددها..."
                   className="flex-1 min-w-0 bg-white/[0.05] backdrop-blur-md border border-white/10 rounded-full px-3.5 py-2 text-xs sm:text-sm text-white placeholder-slate-400 focus:outline-none focus:border-emerald-400/60"
                 />
                 <button
@@ -548,6 +641,9 @@ export default function PrayerTimesPage({
                 )}
               </div>
 
+              {gpsNotice && (
+                <p className="mt-1.5 text-[11px] text-amber-300">{gpsNotice}</p>
+              )}
               {adhanNotice && (
                 <p className="mt-1.5 text-[11px] text-amber-300">{adhanNotice}</p>
               )}
@@ -559,7 +655,7 @@ export default function PrayerTimesPage({
               }`}
             >
               <p className="text-emerald-200/90 text-xs mb-1">
-                الصلاة القادمة • {city}
+                الصلاة القادمة{city ? ` • ${city}` : ""}
               </p>
               <h2
                 className={`${
@@ -597,19 +693,16 @@ export default function PrayerTimesPage({
               </div>
             </div>
 
-            {/* مؤشر سفلي بسهم للأعلى للانتقال للصلوات */}
             <div className="shrink-0 flex items-center justify-center gap-2 py-0.5 text-xs text-emerald-300/90">
               <span className="animate-bounce">↑</span>
               <span>اسحب بقوة للأعلى لعرض مواقيت الصلاة</span>
             </div>
           </section>
 
-          {/* الجزء الثاني: مختفٍ في الأسفل أولاً، ويصعد ليظهر عند السحب للأعلى */}
           <section
             style={{ height: `${stageHeight}px` }}
             className="flex flex-col justify-between py-1 overflow-y-auto"
           >
-            {/* مؤشر علوي بسهم للأسفل للعودة لـ GPS والعدّاد */}
             <div className="shrink-0 flex items-center justify-center gap-2 pb-1 text-xs text-emerald-300/90">
               <span className="animate-bounce">↓</span>
               <span>اسحب بقوة للأسفل للعودة إلى GPS والعدّاد</span>
