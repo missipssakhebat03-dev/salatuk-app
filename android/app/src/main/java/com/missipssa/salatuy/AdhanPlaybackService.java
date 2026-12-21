@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.content.res.AssetFileDescriptor;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
@@ -16,6 +17,7 @@ import android.os.Build;
 import android.os.IBinder;
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
+import androidx.core.app.ServiceCompat;
 
 public class AdhanPlaybackService extends Service {
 
@@ -44,8 +46,25 @@ public class AdhanPlaybackService extends Service {
             prayerKey = "Prayer";
         }
 
-        Notification notification = buildNotification(prayerKey.trim(), prayerTime != null ? prayerTime.trim() : "");
-        startForeground(NOTIFICATION_ID, notification);
+        Notification notification = buildNotification(
+                prayerKey.trim(),
+                prayerTime != null ? prayerTime.trim() : ""
+        );
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                );
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+        } catch (Exception e) {
+            stopAdhanAndService();
+            return START_NOT_STICKY;
+        }
 
         startAdhanPlayback();
         return START_NOT_STICKY;
@@ -197,11 +216,9 @@ public class AdhanPlaybackService extends Service {
 
     private void stopAdhanAndService() {
         releasePlayer();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE);
-        } else {
-            @SuppressWarnings("deprecation")
-            boolean ignored = stopForeground(true);
+        try {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+        } catch (Exception ignored) {
         }
         stopSelf();
     }

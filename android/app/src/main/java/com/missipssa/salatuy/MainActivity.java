@@ -57,7 +57,7 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
     }
 
     @Override
-    protected void onStart() {
+    public void onStart() {
         super.onStart();
         scheduleBridgeAttachment();
         flushPendingAdhanToWebView();
