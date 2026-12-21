@@ -1,0 +1,237 @@
+package com.missipssa.salatuy;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.res.AssetFileDescriptor;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
+import android.media.RingtoneManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.IBinder;
+import androidx.annotation.Nullable;
+import androidx.core.app.NotificationCompat;
+
+public class AdhanPlaybackService extends Service {
+
+    public static final String ACTION_STOP_ADHAN = "com.missipssa.salatuy.ACTION_STOP_ADHAN";
+    private static final String CHANNEL_ID = "salatuk_adhan_channel";
+    private static final int NOTIFICATION_ID = 4041;
+
+    private MediaPlayer mediaPlayer;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        createNotificationChannel();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && (ACTION_STOP_ADHAN.equals(intent.getAction()) || intent.getBooleanExtra("stop_adhan", false))) {
+            stopAdhanAndService();
+            return START_NOT_STICKY;
+        }
+
+        String prayerKey = intent != null ? intent.getStringExtra("adhan") : null;
+        String prayerTime = intent != null ? intent.getStringExtra("time") : null;
+        if (prayerKey == null || prayerKey.trim().isEmpty()) {
+            prayerKey = "Prayer";
+        }
+
+        Notification notification = buildNotification(prayerKey.trim(), prayerTime != null ? prayerTime.trim() : "");
+        startForeground(NOTIFICATION_ID, notification);
+
+        startAdhanPlayback();
+        return START_NOT_STICKY;
+    }
+
+    private void startAdhanPlayback() {
+        releasePlayer();
+
+        AudioAttributes attrs = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build();
+
+        try {
+            MediaPlayer mp = new MediaPlayer();
+            mp.setAudioAttributes(attrs);
+
+            boolean prepared = trySetDataSourceFromAssetsOrRaw(mp);
+            if (!prepared) {
+                Uri fallbackUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+                if (fallbackUri == null) {
+                    fallbackUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                }
+                if (fallbackUri != null) {
+                    mp.setDataSource(getApplicationContext(), fallbackUri);
+                    prepared = true;
+                }
+            }
+
+            if (!prepared) {
+                stopAdhanAndService();
+                return;
+            }
+
+            mp.setOnCompletionListener(player -> stopAdhanAndService());
+            mp.setOnErrorListener((player, what, extra) -> {
+                stopAdhanAndService();
+                return true;
+            });
+
+            mp.prepare();
+            mp.start();
+            mediaPlayer = mp;
+        } catch (Exception e) {
+            stopAdhanAndService();
+        }
+    }
+
+    private boolean trySetDataSourceFromAssetsOrRaw(MediaPlayer mp) {
+        // 1. Check bundled raw resource (e.g. res/raw/adhan.mp3) if present
+        try {
+            int rawId = getResources().getIdentifier("adhan", "raw", getPackageName());
+            if (rawId != 0) {
+                AssetFileDescriptor afd = getResources().openRawResourceFd(rawId);
+                if (afd != null) {
+                    mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+                    afd.close();
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        // 2. Check Capacitor web assets (public/audio/adhan.mp3 -> assets/public/audio/adhan.mp3)
+        String[] assetPaths = new String[] {
+                "public/audio/adhan.mp3",
+                "audio/adhan.mp3"
+        };
+        for (String path : assetPaths) {
+            try {
+                AssetFileDescriptor afd = getAssets().openFd(path);
+                mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+                afd.close();
+                return true;
+            } catch (Exception ignored) {
+            }
+        }
+
+        return false;
+    }
+
+    private Notification buildNotification(String prayerKey, String prayerTime) {
+        Intent openIntent = new Intent(this, MainActivity.class);
+        openIntent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
+        );
+        openIntent.putExtra("adhan", prayerKey);
+        if (!prayerTime.isEmpty()) {
+            openIntent.putExtra("time", prayerTime);
+        }
+
+        int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+
+        PendingIntent openPendingIntent = PendingIntent.getActivity(
+                this,
+                2001,
+                openIntent,
+                pendingFlags
+        );
+
+        Intent stopIntent = new Intent(this, AdhanPlaybackService.class);
+        stopIntent.setAction(ACTION_STOP_ADHAN);
+        PendingIntent stopPendingIntent = PendingIntent.getService(
+                this,
+                2002,
+                stopIntent,
+                pendingFlags
+        );
+
+        String title = "حان وقت صلاة " + prayerKey;
+        String text = prayerTime.isEmpty()
+                ? "اضغط لفتح شاشة الأذان"
+                : "الساعة " + prayerTime + " • اضغط لفتح شاشة الأذان";
+
+        return new NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setContentIntent(openPendingIntent)
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "إيقاف", stopPendingIntent)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .build();
+    }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) return;
+
+            NotificationChannel channel = new NotificationChannel(
+                    CHANNEL_ID,
+                    "تنبيهات الأذان",
+                    NotificationManager.IMPORTANCE_HIGH
+            );
+            channel.setDescription("تشغيل الأذان في المقدمة عند حلول وقت الصلاة");
+            channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            manager.createNotificationChannel(channel);
+        }
+    }
+
+    private void stopAdhanAndService() {
+        releasePlayer();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } else {
+            @SuppressWarnings("deprecation")
+            boolean ignored = stopForeground(true);
+        }
+        stopSelf();
+    }
+
+    private void releasePlayer() {
+        if (mediaPlayer != null) {
+            try {
+                if (mediaPlayer.isPlaying()) {
+                    mediaPlayer.stop();
+                }
+            } catch (Exception ignored) {
+            }
+            try {
+                mediaPlayer.reset();
+                mediaPlayer.release();
+            } catch (Exception ignored) {
+            }
+            mediaPlayer = null;
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        releasePlayer();
+        super.onDestroy();
+    }
+
+    @Nullable
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+}

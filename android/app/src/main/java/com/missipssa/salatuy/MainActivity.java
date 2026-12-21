@@ -4,9 +4,13 @@ import android.app.AlarmManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -31,10 +35,15 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
 
     private static final String UNITY_GAME_ID = "800544402";
     private static final String BANNER_PLACEMENT = "BP_Banner_Android";
-    private static final boolean TEST_MODE = false; // Set false only when publishing live
+    private static final boolean TEST_MODE = true; // Set false only when publishing live
+
+    private static final String ALARM_PREFS = "salatuk_alarm_prefs";
+    private static final String KEY_ALARMS_JSON = "alarms_json";
+    private static final String BRIDGE_TAG = "SalatukNativeBridgeAttached";
 
     private BannerView bottomBanner;
-    private boolean bridgeAttached = false;
+    private String pendingPrayer = null;
+    private String pendingTime = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -43,16 +52,24 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
         EdgeToEdge.enable(this);
 
         UnityAds.initialize(getApplicationContext(), UNITY_GAME_ID, TEST_MODE, this);
-        attachNativeBridge();
-        handleAdhanIntent(getIntent());
+        captureAdhanIntent(getIntent());
+        scheduleBridgeAttachment();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        scheduleBridgeAttachment();
+        flushPendingAdhanToWebView();
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        attachNativeBridge();
-        handleAdhanIntent(intent);
+        captureAdhanIntent(intent);
+        scheduleBridgeAttachment();
+        flushPendingAdhanToWebView();
     }
 
     private void enableLockScreenWake() {
@@ -68,52 +85,132 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
-    private void attachNativeBridge() {
-        if (bridgeAttached || getBridge() == null || getBridge().getWebView() == null) {
-            return;
-        }
-        getBridge().getWebView().addJavascriptInterface(new SalatukNativeBridge(), "SalatukNative");
-        bridgeAttached = true;
+    private void scheduleBridgeAttachment() {
+        getWindow().getDecorView().post(() -> {
+            attachNativeBridge();
+            flushPendingAdhanToWebView();
+        });
     }
 
-    private void handleAdhanIntent(Intent intent) {
+    private void attachNativeBridge() {
+        if (getBridge() == null || getBridge().getWebView() == null) {
+            return;
+        }
+        WebView webView = getBridge().getWebView();
+        if (BRIDGE_TAG.equals(webView.getTag())) {
+            return;
+        }
+        webView.addJavascriptInterface(new SalatukNativeBridge(), "SalatukNative");
+        webView.setTag(BRIDGE_TAG);
+    }
+
+    private void captureAdhanIntent(Intent intent) {
         if (intent == null) return;
 
         String prayer = intent.getStringExtra("adhan");
         String time = intent.getStringExtra("time");
 
         Uri data = intent.getData();
-        if ((prayer == null || prayer.isEmpty()) && data != null) {
+        if ((prayer == null || prayer.trim().isEmpty()) && data != null) {
             prayer = data.getQueryParameter("adhan");
-            if (time == null || time.isEmpty()) {
+            if (time == null || time.trim().isEmpty()) {
                 time = data.getQueryParameter("time");
             }
         }
 
-        if (prayer == null || prayer.trim().isEmpty()) return;
-
-        final String safePrayer = Uri.encode(prayer.trim());
-        final String safeTime = Uri.encode(time != null ? time.trim() : "");
-
-        runOnUiThread(() -> {
-            attachNativeBridge();
-            if (getBridge() == null) return;
-            WebView webView = getBridge().getWebView();
-            if (webView == null) return;
-
-            String currentUrl = webView.getUrl();
-            String baseUrl = (currentUrl != null && !currentUrl.isEmpty())
-                    ? currentUrl.split("\\?")[0]
-                    : "https://localhost/";
-            String targetUrl = baseUrl + "?adhan=" + safePrayer
-                    + (safeTime.isEmpty() ? "" : "&time=" + safeTime);
-            webView.loadUrl(targetUrl);
-        });
+        if (prayer != null && !prayer.trim().isEmpty()) {
+            pendingPrayer = prayer.trim();
+            pendingTime = time != null ? time.trim() : "";
+        }
     }
 
-    private void scheduleDailyPrayerAlarms(String jsonPayload) {
-        AlarmManager alarmManager = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
-        if (alarmManager == null || jsonPayload == null) return;
+    private void flushPendingAdhanToWebView() {
+        if (pendingPrayer == null || pendingPrayer.isEmpty()) return;
+        if (getBridge() == null || getBridge().getWebView() == null) return;
+
+        final String prayerVal = pendingPrayer;
+        final String timeVal = pendingTime != null ? pendingTime : "";
+        pendingPrayer = null;
+        pendingTime = null;
+
+        WebView webView = getBridge().getWebView();
+        String jsEscapedPrayer = JSONObject.quote(prayerVal);
+        String jsEscapedTime = JSONObject.quote(timeVal);
+
+        String script = "(function() {"
+                + "window.dispatchEvent(new CustomEvent('salatuk:openAdhan', {"
+                + "  detail: { prayerKey: " + jsEscapedPrayer + ", time: " + jsEscapedTime + " }"
+                + "}));"
+                + "try {"
+                + "  const url = new URL(window.location.href);"
+                + "  url.searchParams.delete('adhan');"
+                + "  url.searchParams.delete('time');"
+                + "  window.history.replaceState({}, '', url.toString());"
+                + "} catch (e) {}"
+                + "})();";
+
+        webView.post(() -> webView.evaluateJavascript(script, null));
+    }
+
+    private void stopNativeAdhanService() {
+        try {
+            Intent stopIntent = new Intent(getApplicationContext(), AdhanPlaybackService.class);
+            stopIntent.setAction(AdhanPlaybackService.ACTION_STOP_ADHAN);
+            getApplicationContext().startService(stopIntent);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void triggerNativeVibration(int milliseconds) {
+        int safeMs = Math.max(15, Math.min(250, milliseconds));
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                VibratorManager vm = (VibratorManager) getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                if (vm != null && vm.getDefaultVibrator() != null) {
+                    vm.getDefaultVibrator().vibrate(
+                            VibrationEffect.createOneShot(safeMs, VibrationEffect.DEFAULT_AMPLITUDE)
+                    );
+                    return;
+                }
+            }
+            @SuppressWarnings("deprecation")
+            Vibrator vib = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            if (vib != null && vib.hasVibrator()) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vib.vibrate(VibrationEffect.createOneShot(safeMs, VibrationEffect.DEFAULT_AMPLITUDE));
+                } else {
+                    @SuppressWarnings("deprecation")
+                    long ignored = safeMs;
+                    vib.vibrate(safeMs);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static void persistAlarmsJson(Context context, String jsonPayload) {
+        if (context == null || jsonPayload == null) return;
+        SharedPreferences prefs = context.getSharedPreferences(ALARM_PREFS, Context.MODE_PRIVATE);
+        prefs.edit().putString(KEY_ALARMS_JSON, jsonPayload).apply();
+    }
+
+    public static String getPersistedAlarmsJson(Context context) {
+        if (context == null) return null;
+        SharedPreferences prefs = context.getSharedPreferences(ALARM_PREFS, Context.MODE_PRIVATE);
+        return prefs.getString(KEY_ALARMS_JSON, null);
+    }
+
+    public static void scheduleDailyPrayerAlarms(Context context, String jsonPayload) {
+        if (context == null || jsonPayload == null || jsonPayload.trim().isEmpty()) return;
+
+        persistAlarmsJson(context, jsonPayload);
+
+        AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (alarmManager == null) return;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
+            return;
+        }
 
         try {
             JSONArray items = new JSONArray(jsonPayload);
@@ -123,9 +220,9 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
                 JSONObject item = items.optJSONObject(i);
                 if (item == null) continue;
 
-                String key = item.optString("key", "");
-                String timeStr = item.optString("time", "");
-                if (key.isEmpty() || timeStr.isEmpty()) continue;
+                String key = item.optString("key", "").trim();
+                String timeStr = item.optString("time", "").trim();
+                if (key.isEmpty() || timeStr.isEmpty() || "--:--".equals(timeStr)) continue;
 
                 String cleanTime = timeStr.split(" ")[0].trim();
                 String[] parts = cleanTime.split(":");
@@ -145,35 +242,39 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
                     cal.add(Calendar.DAY_OF_YEAR, 1);
                 }
 
-                Intent alarmIntent = new Intent(this, AdhanAlarmReceiver.class);
+                Intent alarmIntent = new Intent(context, AdhanAlarmReceiver.class);
                 alarmIntent.putExtra("adhan", key);
                 alarmIntent.putExtra("time", timeStr);
 
-                int requestCode = 1000 + Math.abs(key.hashCode() % 900);
+                int requestCode = 1000 + Math.abs((key + "_" + i).hashCode() % 8000);
                 int flags = PendingIntent.FLAG_UPDATE_CURRENT;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     flags |= PendingIntent.FLAG_IMMUTABLE;
                 }
 
                 PendingIntent pendingIntent = PendingIntent.getBroadcast(
-                        this,
+                        context,
                         requestCode,
                         alarmIntent,
                         flags
                 );
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    alarmManager.setExactAndAllowWhileIdle(
-                            AlarmManager.RTC_WAKEUP,
-                            cal.getTimeInMillis(),
-                            pendingIntent
-                    );
-                } else {
-                    alarmManager.setExact(
-                            AlarmManager.RTC_WAKEUP,
-                            cal.getTimeInMillis(),
-                            pendingIntent
-                    );
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        alarmManager.setExactAndAllowWhileIdle(
+                                AlarmManager.RTC_WAKEUP,
+                                cal.getTimeInMillis(),
+                                pendingIntent
+                        );
+                    } else {
+                        alarmManager.setExact(
+                                AlarmManager.RTC_WAKEUP,
+                                cal.getTimeInMillis(),
+                                pendingIntent
+                        );
+                    }
+                } catch (SecurityException ignored) {
+                    // Exact alarm permission not granted by user
                 }
             }
         } catch (Exception ignored) {
@@ -184,7 +285,17 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
     public class SalatukNativeBridge {
         @JavascriptInterface
         public void syncPrayerAlarms(String alarmsJson) {
-            runOnUiThread(() -> scheduleDailyPrayerAlarms(alarmsJson));
+            runOnUiThread(() -> scheduleDailyPrayerAlarms(MainActivity.this, alarmsJson));
+        }
+
+        @JavascriptInterface
+        public void stopAdhan() {
+            runOnUiThread(MainActivity.this::stopNativeAdhanService);
+        }
+
+        @JavascriptInterface
+        public void vibrate(int milliseconds) {
+            runOnUiThread(() -> triggerNativeVibration(milliseconds));
         }
     }
 
@@ -265,6 +376,7 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
     @Override
     public void onDestroy() {
         if (bottomBanner != null) {
+            bottomBanner.setListener(null);
             bottomBanner.destroy();
             bottomBanner = null;
         }
