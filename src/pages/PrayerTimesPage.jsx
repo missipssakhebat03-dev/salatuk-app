@@ -10,11 +10,52 @@ const PRAYER_NAMES = {
 };
 
 const PRAYER_ORDER = ["Fajr", "Sunrise", "Dhuhr", "Asr", "Maghrib", "Isha"];
-const QUICK_CITIES = ["Tizi Ouzou", "Algiers", "Boumerdes", "Bejaia", "Oran"];
+const ALARM_PRAYERS = ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"];
 const ADHAN_AUDIO_SRC = "./audio/adhan.mp3";
+const ALERT_PREFS_KEY = "salatuk_prayer_alert_prefs_v1";
+
+const DAILY_ADHKAR = [
+  {
+    id: "morning-evening-1",
+    topic: "الصباح والمساء",
+    title: "الرضا بالله والرسول والإسلام",
+    text: "رَضِيتُ بِاللَّهِ رَبًّا، وَبِالْإِسْلَامِ دِينًا، وَبِمُحَمَّدٍ ﷺ نَبِيًّا",
+  },
+  {
+    id: "morning-evening-2",
+    topic: "الصباح والمساء",
+    title: "الاستعاذة من الهم والكسل",
+    text: "اللَّهُمَّ إِنِّي أَعُوذُ بِكَ مِنَ الْهَمِّ وَالْحَزَنِ، وَأَعُوذُ بِكَ مِنَ الْعَجْزِ وَالْكَسَلِ، وَأَعُوذُ بِكَ مِنَ الْجُبْنِ وَالْبُخْلِ",
+  },
+  {
+    id: "after-prayer",
+    topic: "دبر الصلوات",
+    title: "الإعانة على الذكر والشكر وحسن العبادة",
+    text: "اللَّهُمَّ أَعِنِّي عَلَى ذِكْرِكَ، وَشُكْرِكَ، وَحُسْنِ عِبَادَتِكَ",
+  },
+  {
+    id: "leaving-home",
+    topic: "الخروج من المنزل",
+    title: "التوكل على الله عند الخروج",
+    text: "بِسْمِ اللَّهِ، تَوَكَّلْتُ عَلَى اللَّهِ، لَا حَوْلَ وَلَا قُوَّةَ إِلَّا بِاللَّهِ؛ اللَّهُمَّ إِنِّي أَعُوذُ بِكَ أَنْ أَضِلَّ أَوْ أُضَلَّ",
+  },
+  {
+    id: "entering-home",
+    topic: "دخول المنزل",
+    title: "ذكر الدخول إلى البيت",
+    text: "بِسْمِ اللَّهِ وَلَجْنَا، وَبِسْمِ اللَّهِ خَرَجْنَا، وَعَلَى اللَّهِ رَبِّنَا تَوَكَّلْنَا",
+  },
+  {
+    id: "before-sleep",
+    topic: "عند النوم",
+    title: "دعاء النوم",
+    text: "بِاسْمِكَ اللَّهُمَّ أَمُوتُ وَأَحْيَا",
+  },
+];
 
 const HARD_SWIPE_DISTANCE = 85;
 const HARD_SWIPE_VELOCITY = 0.55;
+const DHIKR_SWIPE_THRESHOLD = 42;
 
 function parseTimeToMinutes(timeStr) {
   if (!timeStr) return 0;
@@ -22,6 +63,57 @@ function parseTimeToMinutes(timeStr) {
   const [h, m] = clean.split(":").map(Number);
   if (Number.isNaN(h) || Number.isNaN(m)) return 0;
   return h * 60 + m;
+}
+
+function loadAlertPrefs() {
+  try {
+    const raw = localStorage.getItem(ALERT_PREFS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      soundAlert:
+        typeof parsed.soundAlert === "boolean" ? parsed.soundAlert : true,
+      adhanAudioEnabled:
+        typeof parsed.adhanAudioEnabled === "boolean"
+          ? parsed.adhanAudioEnabled
+          : true,
+      mutedPrayers:
+        parsed.mutedPrayers && typeof parsed.mutedPrayers === "object"
+          ? parsed.mutedPrayers
+          : {},
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveAlertPrefs(prefs) {
+  try {
+    localStorage.setItem(ALERT_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // تجاهل أخطاء التخزين المحلي
+  }
+}
+
+function syncNativePrayerAlarms(timings, mutedPrayers) {
+  try {
+    const bridge = window?.SalatukNative;
+    if (!bridge || typeof bridge.syncPrayerAlarms !== "function" || !timings) {
+      return;
+    }
+
+    const payload = ALARM_PRAYERS.filter((key) => !mutedPrayers?.[key])
+      .map((key) => ({
+        key,
+        time: timings[key] || "",
+      }))
+      .filter((item) => item.time && item.time !== "--:--");
+
+    bridge.syncPrayerAlarms(JSON.stringify(payload));
+  } catch {
+    // تجاهل إذا لم يكن الجسر متاحاً
+  }
 }
 
 function playSoftChime() {
@@ -70,9 +162,15 @@ async function resolveNativeOrBrowserCoords() {
       const geo = cap.Plugins.Geolocation;
       if (geo.checkPermissions && geo.requestPermissions) {
         const status = await geo.checkPermissions();
-        if (status?.location !== "granted" && status?.coarseLocation !== "granted") {
+        if (
+          status?.location !== "granted" &&
+          status?.coarseLocation !== "granted"
+        ) {
           const req = await geo.requestPermissions();
-          if (req?.location !== "granted" && req?.coarseLocation !== "granted") {
+          if (
+            req?.location !== "granted" &&
+            req?.coarseLocation !== "granted"
+          ) {
             return null;
           }
         }
@@ -100,17 +198,29 @@ async function resolveNativeOrBrowserCoords() {
   const tryPos = (options) =>
     new Promise((resolve, reject) => {
       navigator.geolocation.getCurrentPosition(
-        (p) => resolve({ latitude: p.coords.latitude, longitude: p.coords.longitude }),
+        (p) =>
+          resolve({
+            latitude: p.coords.latitude,
+            longitude: p.coords.longitude,
+          }),
         reject,
         options
       );
     });
 
   try {
-    return await tryPos({ enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 });
+    return await tryPos({
+      enableHighAccuracy: true,
+      timeout: 8000,
+      maximumAge: 30000,
+    });
   } catch {
     try {
-      return await tryPos({ enableHighAccuracy: false, timeout: 7000, maximumAge: 300000 });
+      return await tryPos({
+        enableHighAccuracy: false,
+        timeout: 7000,
+        maximumAge: 300000,
+      });
     } catch {
       return null;
     }
@@ -131,18 +241,29 @@ export default function PrayerTimesPage({
   screen,
   isCompact,
 }) {
+  const savedPrefs = loadAlertPrefs();
+
   const [activePart, setActivePart] = useState(0);
   const [dragY, setDragY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const [stageHeight, setStageHeight] = useState(() =>
-    typeof window !== "undefined" ? Math.max(320, window.innerHeight - 230) : 480
+    typeof window !== "undefined"
+      ? Math.max(320, window.innerHeight - 230)
+      : 480
   );
 
-  const [soundAlert, setSoundAlert] = useState(true);
-  const [adhanAudioEnabled, setAdhanAudioEnabled] = useState(true);
-  const [mutedPrayers, setMutedPrayers] = useState({});
+  const [soundAlert, setSoundAlert] = useState(
+    savedPrefs ? savedPrefs.soundAlert : true
+  );
+  const [adhanAudioEnabled, setAdhanAudioEnabled] = useState(
+    savedPrefs ? savedPrefs.adhanAudioEnabled : true
+  );
+  const [mutedPrayers, setMutedPrayers] = useState(
+    savedPrefs ? savedPrefs.mutedPrayers : {}
+  );
   const [playingAdhan, setPlayingAdhan] = useState(false);
   const [adhanNotice, setAdhanNotice] = useState("");
+  const [adhanScreenData, setAdhanScreenData] = useState(null);
   const [gpsNotice, setGpsNotice] = useState("");
   const [notifPermission, setNotifPermission] = useState(() =>
     typeof Notification !== "undefined" ? Notification.permission : "unsupported"
@@ -152,16 +273,49 @@ export default function PrayerTimesPage({
   const [progressPercent, setProgressPercent] = useState(0);
   const [elapsedLabel, setElapsedLabel] = useState("0% مضى من الفترة");
 
+  // صندوق الأذكار: كل ذكر داخل صندوق مستقل يدخل بسلاسة عند السحب يميناً أو يساراً
+  const [dhikrIndex, setDhikrIndex] = useState(0);
+  const [dhikrBoxState, setDhikrBoxState] = useState({
+    tx: 0,
+    opacity: 1,
+    scale: 1,
+    animate: false,
+  });
+
   const stageRef = useRef(null);
   const audioRef = useRef(null);
   const lastAlertedRef = useRef("");
   const autoLocatedRef = useRef(false);
+  const dhikrAnimTimerRef = useRef(null);
   const gestureRef = useRef({
     active: false,
     startY: 0,
     startTime: 0,
     lastY: 0,
   });
+  const dhikrGestureRef = useRef({
+    active: false,
+    startX: 0,
+    lastX: 0,
+  });
+
+  const activeDhikr = DAILY_ADHKAR[dhikrIndex] || DAILY_ADHKAR[0];
+
+  useEffect(() => {
+    return () => {
+      if (dhikrAnimTimerRef.current) {
+        clearTimeout(dhikrAnimTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    saveAlertPrefs({ soundAlert, adhanAudioEnabled, mutedPrayers });
+  }, [soundAlert, adhanAudioEnabled, mutedPrayers]);
+
+  useEffect(() => {
+    syncNativePrayerAlarms(timings, mutedPrayers);
+  }, [timings, mutedPrayers]);
 
   // مزامنة اسم الموقع مع locationCoords الموحّد من App.jsx
   useEffect(() => {
@@ -211,7 +365,9 @@ export default function PrayerTimesPage({
     };
     const handleError = () => {
       setPlayingAdhan(false);
-      setAdhanNotice("لم يتم العثور على ./audio/adhan.mp3 — تم استخدام النغمة الاحتياطية");
+      setAdhanNotice(
+        "لم يتم العثور على ./audio/adhan.mp3 — تم استخدام النغمة الاحتياطية"
+      );
     };
 
     audio.addEventListener("play", handlePlay);
@@ -230,16 +386,74 @@ export default function PrayerTimesPage({
     };
   }, []);
 
+  const stopAdhan = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio) {
+      audio.pause();
+      audio.currentTime = 0;
+    }
+    try {
+      window?.SalatukNative?.stopAdhan?.();
+    } catch {
+      // تجاهل إذا لم تتوفر الدالة على الجسر
+    }
+    setPlayingAdhan(false);
+    setAdhanNotice("");
+    setAdhanScreenData(null);
+  }, []);
+
+  // استقبال فتح شاشة الأذان عند تشغيل التطبيق من منبه أندرويد أو رابط adhan
+  useEffect(() => {
+    const openAdhanOverlay = (rawKey, rawTime) => {
+      const key = rawKey || nextPrayer?.key || "Maghrib";
+      setAdhanScreenData({
+        key,
+        name: PRAYER_NAMES[key] || key,
+        time: rawTime || timings?.[key] || nextPrayer?.time || "",
+      });
+      setPlayingAdhan(true);
+    };
+
+    const onOpenAdhanEvent = (event) => {
+      openAdhanOverlay(event?.detail?.prayerKey, event?.detail?.time);
+    };
+
+    window.addEventListener("salatuk:openAdhan", onOpenAdhanEvent);
+
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const qAdhan = params.get("adhan");
+      const qTime = params.get("time");
+      if (qAdhan) {
+        openAdhanOverlay(qAdhan, qTime);
+      }
+    } catch {
+      // تجاهل أخطاء قراءة بارامترات الرابط
+    }
+
+    return () => window.removeEventListener("salatuk:openAdhan", onOpenAdhanEvent);
+  }, [nextPrayer, timings]);
+
   const triggerPrayerNotificationAndAdhan = useCallback(
     async (prayerKey, prayerTime = "") => {
       if (!prayerKey || mutedPrayers[prayerKey]) return;
 
       const label = PRAYER_NAMES[prayerKey] || prayerKey;
+      setAdhanScreenData({
+        key: prayerKey,
+        name: label,
+        time: prayerTime || timings?.[prayerKey] || "",
+      });
 
-      if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+      if (
+        typeof Notification !== "undefined" &&
+        Notification.permission === "granted"
+      ) {
         try {
           new Notification(`حان وقت ${label}`, {
-            body: prayerTime ? `${label} • ${prayerTime} (${city})` : `مواقيت الصلاة • ${city}`,
+            body: prayerTime
+              ? `${label} • ${prayerTime} (${city})`
+              : `مواقيت الصلاة • ${city}`,
             silent: false,
           });
         } catch {
@@ -262,16 +476,8 @@ export default function PrayerTimesPage({
 
       playSoftChime();
     },
-    [adhanAudioEnabled, city, mutedPrayers, soundAlert]
+    [adhanAudioEnabled, city, mutedPrayers, soundAlert, timings]
   );
-
-  const stopAdhan = useCallback(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    audio.pause();
-    audio.currentTime = 0;
-    setPlayingAdhan(false);
-  }, []);
 
   const requestNotifications = async () => {
     if (typeof Notification === "undefined") {
@@ -300,21 +506,20 @@ export default function PrayerTimesPage({
     const nowMin =
       now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
 
-    const fivePrayers = ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"];
-    const nextIdx = fivePrayers.indexOf(nextPrayer.key);
+    const nextIdx = ALARM_PRAYERS.indexOf(nextPrayer.key);
 
     let prevMin = 0;
     let targetMin = 0;
 
     if (nextIdx > 0) {
-      prevMin = parseTimeToMinutes(timings[fivePrayers[nextIdx - 1]]);
+      prevMin = parseTimeToMinutes(timings[ALARM_PRAYERS[nextIdx - 1]]);
       targetMin = parseTimeToMinutes(timings[nextPrayer.key]);
     } else {
-      prevMin = parseTimeToMinutes(timings["Isha"]);
-      targetMin = parseTimeToMinutes(timings["Fajr"]) + 24 * 60;
+      prevMin = parseTimeToMinutes(timings.Isha);
+      targetMin = parseTimeToMinutes(timings.Fajr) + 24 * 60;
     }
 
-    const fajrMin = parseTimeToMinutes(timings["Fajr"]);
+    const fajrMin = parseTimeToMinutes(timings.Fajr);
     const adjustedNow =
       nextIdx === 0 && nowMin < fajrMin ? nowMin + 24 * 60 : nowMin;
 
@@ -344,7 +549,14 @@ export default function PrayerTimesPage({
 
   const beginGesture = (clientY, targetEl) => {
     const tag = targetEl?.tagName;
-    if (tag === "INPUT" || tag === "BUTTON" || tag === "LABEL" || tag === "A") return;
+    if (
+      tag === "INPUT" ||
+      tag === "BUTTON" ||
+      tag === "LABEL" ||
+      tag === "A"
+    ) {
+      return;
+    }
 
     gestureRef.current = {
       active: true,
@@ -370,7 +582,10 @@ export default function PrayerTimesPage({
           ? finalClientY
           : gestureRef.current.lastY;
       const deltaY = endY - gestureRef.current.startY;
-      const elapsed = Math.max(1, performance.now() - gestureRef.current.startTime);
+      const elapsed = Math.max(
+        1,
+        performance.now() - gestureRef.current.startTime
+      );
       const velocity = Math.abs(deltaY) / elapsed;
 
       gestureRef.current.active = false;
@@ -395,9 +610,108 @@ export default function PrayerTimesPage({
     [activePart, switchPart]
   );
 
+  const transitionToNextDhikrBox = useCallback((dir = 1) => {
+    if (dhikrAnimTimerRef.current) {
+      clearTimeout(dhikrAnimTimerRef.current);
+    }
+
+    const exitX = dir > 0 ? -95 : 95;
+    const enterFromX = dir > 0 ? 95 : -95;
+
+    setDhikrBoxState({
+      tx: exitX,
+      opacity: 0,
+      scale: 0.96,
+      animate: true,
+    });
+
+    dhikrAnimTimerRef.current = setTimeout(() => {
+      setDhikrIndex(
+        (prev) => (prev + dir + DAILY_ADHKAR.length) % DAILY_ADHKAR.length
+      );
+      setDhikrBoxState({
+        tx: enterFromX,
+        opacity: 0,
+        scale: 0.96,
+        animate: false,
+      });
+
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          setDhikrBoxState({
+            tx: 0,
+            opacity: 1,
+            scale: 1,
+            animate: true,
+          });
+        });
+      });
+    }, 160);
+  }, []);
+
+  const beginDhikrSwipe = (clientX) => {
+    gestureRef.current.active = false;
+    setIsDragging(false);
+    setDragY(0);
+
+    dhikrGestureRef.current = {
+      active: true,
+      startX: clientX,
+      lastX: clientX,
+    };
+  };
+
+  const moveDhikrSwipe = (clientX) => {
+    if (!dhikrGestureRef.current.active) return;
+    dhikrGestureRef.current.lastX = clientX;
+    const dx = clientX - dhikrGestureRef.current.startX;
+    const clamped = Math.max(-70, Math.min(70, dx * 0.5));
+    setDhikrBoxState({
+      tx: clamped,
+      opacity: Math.max(0.55, 1 - Math.abs(clamped) / 160),
+      scale: 1 - Math.abs(clamped) / 2200,
+      animate: false,
+    });
+  };
+
+  const endDhikrSwipe = (finalClientX) => {
+    if (!dhikrGestureRef.current.active) return;
+    const endX =
+      typeof finalClientX === "number"
+        ? finalClientX
+        : dhikrGestureRef.current.lastX;
+    const dx = endX - dhikrGestureRef.current.startX;
+
+    dhikrGestureRef.current.active = false;
+
+    if (Math.abs(dx) >= DHIKR_SWIPE_THRESHOLD) {
+      transitionToNextDhikrBox(dx < 0 ? 1 : -1);
+      return;
+    }
+
+    setDhikrBoxState({
+      tx: 0,
+      opacity: 1,
+      scale: 1,
+      animate: true,
+    });
+  };
+
   useEffect(() => {
-    const onMouseMove = (e) => moveGesture(e.clientY);
-    const onMouseUp = (e) => endGesture(e.clientY);
+    const onMouseMove = (e) => {
+      if (dhikrGestureRef.current.active) {
+        moveDhikrSwipe(e.clientX);
+        return;
+      }
+      moveGesture(e.clientY);
+    };
+    const onMouseUp = (e) => {
+      if (dhikrGestureRef.current.active) {
+        endDhikrSwipe(e.clientX);
+        return;
+      }
+      endGesture(e.clientY);
+    };
 
     window.addEventListener("mousemove", onMouseMove);
     window.addEventListener("mouseup", onMouseUp);
@@ -406,12 +720,6 @@ export default function PrayerTimesPage({
       window.removeEventListener("mouseup", onMouseUp);
     };
   }, [moveGesture, endGesture]);
-
-  const handleQuickCity = (presetCity) => {
-    setGpsNotice("");
-    setCity(presetCity);
-    onSelectCity?.(presetCity);
-  };
 
   const handleUseGps = useCallback(async () => {
     if (locating) return;
@@ -422,14 +730,18 @@ export default function PrayerTimesPage({
       if (onRequestGps) {
         const res = await onRequestGps();
         if (!res) {
-          setGpsNotice("تعذر تحديد موقعك تلقائياً — فعّل GPS أو اكتب اسم مدينتك");
+          setGpsNotice(
+            "تعذر تحديد موقعك تلقائياً — فعّل GPS أو اكتب اسم مدينتك"
+          );
         }
         return;
       }
 
       const pos = await resolveNativeOrBrowserCoords();
       if (!pos) {
-        setGpsNotice("تعذر تحديد موقعك تلقائياً — فعّل GPS أو اكتب اسم مدينتك");
+        setGpsNotice(
+          "تعذر تحديد موقعك تلقائياً — فعّل GPS أو اكتب اسم مدينتك"
+        );
         return;
       }
 
@@ -448,7 +760,9 @@ export default function PrayerTimesPage({
       setCity(detectedCity);
       onSelectCity?.({ city: detectedCity, lat: latitude, lng: longitude });
     } catch {
-      setGpsNotice("تعذر جلب الموقع أو المواقيت — حاول مجدداً أو ابحث بالمدينة");
+      setGpsNotice(
+        "تعذر جلب الموقع أو المواقيت — حاول مجدداً أو ابحث بالمدينة"
+      );
     } finally {
       setLocating(false);
     }
@@ -461,7 +775,9 @@ export default function PrayerTimesPage({
     handleUseGps();
   }, [onRequestGps, handleUseGps]);
 
-  const compactMode = Boolean(isCompact || screen?.isCompact || stageHeight < 420);
+  const compactMode = Boolean(
+    isCompact || screen?.isCompact || stageHeight < 460
+  );
   const baseTranslateY = activePart === 0 ? 0 : -stageHeight;
   const combinedTranslateY = baseTranslateY + dragY;
 
@@ -483,9 +799,45 @@ export default function PrayerTimesPage({
         const t = e.changedTouches?.[0];
         endGesture(t?.clientY);
       }}
-      className="h-full w-full min-w-0 flex flex-col gap-2 cursor-grab active:cursor-grabbing select-none overflow-hidden"
+      className="relative h-full w-full min-w-0 flex flex-col gap-2 cursor-grab active:cursor-grabbing select-none overflow-hidden"
     >
-      <div className="shrink-0 flex items-center justify-between px-3.5 py-2 rounded-full bg-white/[0.04] backdrop-blur-md border border-white/10 text-xs">
+      {adhanScreenData && (
+        <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-2xl flex flex-col items-center justify-center p-6 text-center">
+          <div className="max-w-sm w-full bg-gradient-to-br from-emerald-500/25 via-teal-600/15 to-slate-900/80 border border-emerald-300/35 rounded-3xl p-6 shadow-2xl space-y-4">
+            <p className="text-xs font-bold tracking-wider uppercase text-emerald-300">
+              حان الآن وقت الصلاة
+            </p>
+            <h2 className="text-4xl font-black text-white">
+              {adhanScreenData.name}
+            </h2>
+            {adhanScreenData.time && (
+              <p className="text-sm font-mono text-emerald-100/85">
+                {adhanScreenData.time}
+              </p>
+            )}
+            {city && <p className="text-xs text-slate-300">{city}</p>}
+
+            <div className="pt-2 flex flex-col gap-2.5">
+              <button
+                type="button"
+                onClick={stopAdhan}
+                className="w-full py-3.5 rounded-full bg-rose-500/85 hover:bg-rose-500 text-white font-bold text-sm border border-rose-300/30 transition"
+              >
+                إيقاف الأذان
+              </button>
+              <button
+                type="button"
+                onClick={() => setAdhanScreenData(null)}
+                className="w-full py-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 text-xs font-semibold border border-white/10 transition"
+              >
+                إخفاء الشاشة
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="shrink-0 flex items-center justify-between px-3.5 py-1.5 rounded-full bg-white/[0.04] backdrop-blur-md border border-white/10 text-xs">
         <div className="flex items-center gap-2 min-w-0">
           <span
             className={`w-2 h-2 shrink-0 rounded-full transition ${
@@ -493,7 +845,9 @@ export default function PrayerTimesPage({
             }`}
           />
           <span className="font-semibold text-slate-200 truncate">
-            {activePart === 0 ? "الجزء 1: GPS والعدّاد" : "الجزء 2: مواقيت الصلاة"}
+            {activePart === 0
+              ? "الجزء 1: GPS والعدّاد والأذكار"
+              : "الجزء 2: مواقيت الصلاة"}
           </span>
         </div>
 
@@ -532,59 +886,40 @@ export default function PrayerTimesPage({
         >
           <section
             style={{ height: `${stageHeight}px` }}
-            className="flex flex-col justify-between gap-2 overflow-y-auto"
+            className="flex flex-col justify-between gap-3 overflow-hidden"
           >
-            <div className="bg-white/[0.04] backdrop-blur-xl border border-white/15 rounded-3xl p-3.5 shadow-xl shadow-black/25">
-              <form onSubmit={onSearch} className="flex gap-2 mb-2.5">
+            {/* شريط البحث والتحكم العلوي المضغوط */}
+            <div className="shrink-0 bg-white/[0.04] backdrop-blur-xl border border-white/15 rounded-3xl p-2 shadow-xl shadow-black/25 space-y-1.5 overflow-hidden">
+              <form onSubmit={onSearch} className="flex gap-1.5">
                 <input
                   type="text"
                   value={city}
                   onChange={(e) => setCity(e.target.value)}
                   placeholder="ابحث عن مدينتك أو اترك GPS يحددها..."
-                  className="flex-1 min-w-0 bg-white/[0.05] backdrop-blur-md border border-white/10 rounded-full px-3.5 py-2 text-xs sm:text-sm text-white placeholder-slate-400 focus:outline-none focus:border-emerald-400/60"
+                  className="flex-1 min-w-0 bg-white/[0.05] backdrop-blur-md border border-white/10 rounded-full px-3 py-1.5 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-emerald-400/60"
                 />
                 <button
                   type="button"
                   onClick={handleUseGps}
                   disabled={locating}
-                  className="px-3 py-2 rounded-full text-xs font-semibold bg-white/[0.06] hover:bg-white/[0.12] text-emerald-300 border border-white/10 transition shrink-0"
+                  className="px-2.5 py-1.5 rounded-full text-xs font-semibold bg-white/[0.06] hover:bg-white/[0.12] text-emerald-300 border border-white/10 transition shrink-0"
                 >
                   {locating ? "..." : "GPS"}
                 </button>
                 <button
                   type="submit"
-                  className="bg-emerald-500/85 hover:bg-emerald-500 text-white px-3.5 py-2 rounded-full text-xs sm:text-sm font-semibold backdrop-blur-md border border-emerald-300/25 transition shrink-0"
+                  className="bg-emerald-500/85 hover:bg-emerald-500 text-white px-3 py-1.5 rounded-full text-xs font-semibold backdrop-blur-md border border-emerald-300/25 transition shrink-0"
                 >
                   تحديث
                 </button>
               </form>
 
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex flex-wrap gap-1.5">
-                  {QUICK_CITIES.map((preset) => {
-                    const active = city.toLowerCase() === preset.toLowerCase();
-                    return (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => handleQuickCity(preset)}
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition ${
-                          active
-                            ? "bg-emerald-500/25 text-emerald-200 border-emerald-400/40"
-                            : "bg-white/[0.03] text-slate-400 border-white/10 hover:text-slate-200"
-                        }`}
-                      >
-                        {preset}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="flex items-center gap-1.5">
+              <div className="flex items-center justify-between gap-1 flex-wrap text-[10px]">
+                <div className="flex items-center gap-1 flex-wrap">
                   <button
                     type="button"
                     onClick={() => setSoundAlert((s) => !s)}
-                    className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition ${
+                    className={`px-2 py-0.5 rounded-full font-medium border transition ${
                       soundAlert
                         ? "bg-emerald-500/20 text-emerald-300 border-emerald-400/35"
                         : "bg-white/[0.04] text-slate-400 border-white/10"
@@ -592,6 +927,25 @@ export default function PrayerTimesPage({
                   >
                     {soundAlert ? "تنبيه: مفعّل" : "تنبيه: صامت"}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdhanNotice("");
+                      setAdhanAudioEnabled((v) => !v);
+                    }}
+                    className={`px-2 py-0.5 rounded-full border transition ${
+                      adhanAudioEnabled
+                        ? "bg-emerald-500/15 text-emerald-200 border-emerald-400/30"
+                        : "bg-white/[0.03] text-slate-400 border-white/10"
+                    }`}
+                  >
+                    {adhanAudioEnabled
+                      ? "MP3 المؤذن: مفعّل"
+                      : "MP3 المؤذن: نغمة"}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1 flex-wrap">
                   <button
                     type="button"
                     onClick={() =>
@@ -602,7 +956,7 @@ export default function PrayerTimesPage({
                             nextPrayer?.time || ""
                           )
                     }
-                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition ${
+                    className={`px-2 py-0.5 rounded-full font-bold border transition ${
                       playingAdhan
                         ? "bg-rose-500/25 text-rose-200 border-rose-400/40"
                         : "bg-emerald-500/20 text-emerald-200 border-emerald-400/35"
@@ -610,81 +964,73 @@ export default function PrayerTimesPage({
                   >
                     {playingAdhan ? "إيقاف الأذان" : "تجربة المؤذن"}
                   </button>
+
+                  {notifPermission !== "granted" &&
+                  notifPermission !== "unsupported" ? (
+                    <button
+                      type="button"
+                      onClick={requestNotifications}
+                      className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/35 font-semibold"
+                    >
+                      تفعيل الإشعارات
+                    </button>
+                  ) : (
+                    <span className="text-slate-400 px-1">
+                      {notifPermission === "granted"
+                        ? "الإشعارات مفعّلة"
+                        : "تنبيه مباشر"}
+                    </span>
+                  )}
                 </div>
               </div>
 
-              <div className="mt-2 pt-2 border-t border-white/10 flex items-center justify-between gap-2 flex-wrap text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setAdhanAudioEnabled((v) => !v)}
-                  className={`px-2.5 py-1 rounded-full border transition ${
-                    adhanAudioEnabled
-                      ? "bg-emerald-500/15 text-emerald-200 border-emerald-400/30"
-                      : "bg-white/[0.03] text-slate-400 border-white/10"
-                  }`}
-                >
-                  {adhanAudioEnabled ? "MP3 المؤذن: مفعّل" : "MP3 المؤذن: نغمة فقط"}
-                </button>
-
-                {notifPermission !== "granted" && notifPermission !== "unsupported" ? (
-                  <button
-                    type="button"
-                    onClick={requestNotifications}
-                    className="px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/35 font-semibold"
-                  >
-                    تفعيل الإشعارات
-                  </button>
-                ) : (
-                  <span className="text-slate-400">
-                    {notifPermission === "granted" ? "الإشعارات مفعّلة" : "تنبيه داخل التطبيق"}
-                  </span>
-                )}
-              </div>
-
               {gpsNotice && (
-                <p className="mt-1.5 text-[11px] text-amber-300">{gpsNotice}</p>
+                <p className="text-[10px] text-amber-300 truncate">{gpsNotice}</p>
               )}
               {adhanNotice && (
-                <p className="mt-1.5 text-[11px] text-amber-300">{adhanNotice}</p>
+                <p className="text-[10px] text-amber-300 truncate">
+                  {adhanNotice}
+                </p>
               )}
             </div>
 
+            {/* صندوق العدّاد الكبير */}
             <div
-              className={`bg-gradient-to-br from-emerald-500/30 via-teal-600/20 to-slate-900/60 backdrop-blur-xl border border-emerald-300/25 rounded-3xl text-center shadow-2xl shadow-emerald-950/40 ${
-                compactMode ? "p-3.5" : "p-5"
+              className={`shrink-0 bg-gradient-to-br from-emerald-500/30 via-teal-600/20 to-slate-900/65 backdrop-blur-xl border border-emerald-300/25 rounded-3xl text-center shadow-2xl shadow-emerald-950/40 overflow-hidden ${
+                compactMode ? "px-4 py-4" : "px-6 py-6"
               }`}
             >
-              <p className="text-emerald-200/90 text-xs mb-1">
+              <p className="text-emerald-200/90 text-xs mb-1 truncate">
                 الصلاة القادمة{city ? ` • ${city}` : ""}
               </p>
               <h2
                 className={`${
-                  compactMode ? "text-2xl" : "text-3xl"
-                } font-black text-white mb-1`}
+                  compactMode ? "text-2xl sm:text-3xl" : "text-3xl sm:text-4xl"
+                } font-black text-white leading-tight mb-1`}
               >
                 {nextPrayer?.name || "..."}
               </h2>
-              <p className="text-emerald-100/80 text-xs mb-2.5">
+              <p className="text-emerald-100/80 text-xs mb-3">
                 {nextPrayer?.time ? `على الساعة ${nextPrayer.time}` : ""}
               </p>
 
-              <div className="inline-block bg-black/30 backdrop-blur-md border border-white/10 px-5 py-1.5 rounded-2xl mb-2.5">
+              <div className="inline-block bg-black/35 backdrop-blur-md border border-white/10 px-6 py-2.5 rounded-2xl mb-3.5">
                 <span
                   dir="ltr"
                   className={`${
-                    compactMode ? "text-2xl" : "text-3xl"
+                    compactMode ? "text-3xl" : "text-4xl sm:text-5xl"
                   } font-mono font-bold tracking-widest text-white`}
                 >
                   {nextPrayer?.countdown || "--:--:--"}
                 </span>
               </div>
 
-              <div className="max-w-xs mx-auto">
-                <div className="flex justify-between text-[11px] text-emerald-100/75 mb-1">
+              <div className="max-w-md mx-auto">
+                <div className="flex justify-between text-[11px] text-emerald-100/80 mb-1.5">
                   <span>تقدم الفترة الحالية</span>
                   <span className="font-mono">{elapsedLabel}</span>
                 </div>
-                <div className="w-full h-2 rounded-full bg-black/30 overflow-hidden border border-white/10">
+                <div className="w-full h-2 rounded-full bg-black/35 overflow-hidden border border-white/10">
                   <div
                     style={{ width: `${progressPercent}%` }}
                     className="h-full bg-gradient-to-r from-emerald-300 to-teal-200 transition-all duration-500 ease-out"
@@ -693,7 +1039,82 @@ export default function PrayerTimesPage({
               </div>
             </div>
 
-            <div className="shrink-0 flex items-center justify-center gap-2 py-0.5 text-xs text-emerald-300/90">
+            {/* غلاف ثابت بدون تمرير لصندوق الذكر المستقل */}
+            <div className="flex-1 min-h-0 w-full overflow-hidden flex flex-col">
+              <div
+                onMouseDown={(e) => {
+                  if (e.button !== 0) return;
+                  e.stopPropagation();
+                  beginDhikrSwipe(e.clientX);
+                }}
+                onTouchStart={(e) => {
+                  e.stopPropagation();
+                  const t = e.touches?.[0];
+                  if (t) beginDhikrSwipe(t.clientX);
+                }}
+                onTouchMove={(e) => {
+                  e.stopPropagation();
+                  const t = e.touches?.[0];
+                  if (t) moveDhikrSwipe(t.clientX);
+                }}
+                onTouchEnd={(e) => {
+                  e.stopPropagation();
+                  const t = e.changedTouches?.[0];
+                  endDhikrSwipe(t?.clientX);
+                }}
+                style={{
+                  transform: `translateX(${dhikrBoxState.tx}px) scale(${dhikrBoxState.scale})`,
+                  opacity: dhikrBoxState.opacity,
+                  transition: dhikrBoxState.animate
+                    ? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out"
+                    : "none",
+                }}
+                className={`h-full w-full bg-white/[0.05] backdrop-blur-xl border border-emerald-300/25 rounded-3xl shadow-xl shadow-black/30 flex flex-col justify-between gap-2 overflow-hidden cursor-ew-resize ${
+                  compactMode ? "p-3.5" : "p-5"
+                }`}
+              >
+                <div className="shrink-0 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/35 text-[11px] font-bold shrink-0">
+                      {activeDhikr.topic}
+                    </span>
+                    <span className="text-xs sm:text-sm font-bold text-slate-200 truncate">
+                      {activeDhikr.title}
+                    </span>
+                  </div>
+
+                  <span className="text-xs font-mono text-emerald-200/90 bg-black/25 px-2.5 py-0.5 rounded-full border border-white/10 shrink-0">
+                    {dhikrIndex + 1} / {DAILY_ADHKAR.length}
+                  </span>
+                </div>
+
+                <p
+                  className={`text-center font-extrabold text-white leading-relaxed my-auto px-2 overflow-hidden ${
+                    compactMode ? "text-sm sm:text-base" : "text-lg sm:text-xl"
+                  }`}
+                >
+                  {activeDhikr.text}
+                </p>
+
+                <div className="shrink-0 flex items-center justify-between gap-2 pt-1.5 border-t border-white/10 text-[10px] text-slate-400">
+                  <span>← اسحب للانتقال إلى صندوق ذكر جديد →</span>
+                  <div className="flex items-center gap-1">
+                    {DAILY_ADHKAR.map((item, idx) => (
+                      <span
+                        key={item.id}
+                        className={`h-1.5 rounded-full transition-all ${
+                          idx === dhikrIndex
+                            ? "w-4 bg-emerald-400"
+                            : "w-1.5 bg-white/20"
+                        }`}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="shrink-0 flex items-center justify-center gap-2 text-xs text-emerald-300/90">
               <span className="animate-bounce">↑</span>
               <span>اسحب بقوة للأعلى لعرض مواقيت الصلاة</span>
             </div>
@@ -701,7 +1122,7 @@ export default function PrayerTimesPage({
 
           <section
             style={{ height: `${stageHeight}px` }}
-            className="flex flex-col justify-between py-1 overflow-y-auto"
+            className="flex flex-col justify-between py-1 overflow-hidden"
           >
             <div className="shrink-0 flex items-center justify-center gap-2 pb-1 text-xs text-emerald-300/90">
               <span className="animate-bounce">↓</span>
@@ -713,11 +1134,18 @@ export default function PrayerTimesPage({
                 جاري جلب مواقيت الصلاة...
               </div>
             ) : error ? (
-              <div className="my-auto text-center py-6 bg-red-500/10 backdrop-blur-md border border-red-400/30 rounded-3xl text-red-200 text-sm">
-                {error}
+              <div className="my-auto text-center py-6 px-4 bg-red-500/10 backdrop-blur-md border border-red-400/30 rounded-3xl text-red-200 text-sm space-y-2.5">
+                <p>{error}</p>
+                <button
+                  type="button"
+                  onClick={handleUseGps}
+                  className="px-3.5 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/[0.15] text-emerald-200 border border-white/15 text-xs font-bold transition"
+                >
+                  إعادة المحاولة عبر GPS
+                </button>
               </div>
             ) : (
-              <div className="space-y-2 my-auto">
+              <div className="space-y-2 my-auto overflow-hidden">
                 {PRAYER_ORDER.map((key) => {
                   const isNext = nextPrayer?.key === key;
                   const isSunrise = key === "Sunrise";
@@ -757,13 +1185,18 @@ export default function PrayerTimesPage({
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
-                        <span dir="ltr" className="font-mono text-sm sm:text-base font-bold">
+                        <span
+                          dir="ltr"
+                          className="font-mono text-sm sm:text-base font-bold"
+                        >
                           {timings?.[key] || "--:--"}
                         </span>
                         <button
                           type="button"
                           onClick={() => togglePrayerMute(key)}
-                          title={isMuted ? "تفعيل تنبيه الصلاة" : "كتم تنبيه الصلاة"}
+                          title={
+                            isMuted ? "تفعيل تنبيه الصلاة" : "كتم تنبيه الصلاة"
+                          }
                           className={`px-2 py-1 rounded-lg border text-[11px] transition ${
                             isMuted
                               ? "bg-slate-900/60 border-white/10 text-slate-500"

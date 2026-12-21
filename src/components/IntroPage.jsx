@@ -1,6 +1,4 @@
-import { useEffect, useState, useCallback, useMemo } from "react";
-
-const SKIP_LOADER_STORAGE_KEY = "salatuk_skip_loader";
+import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 
 export default function IntroPage({
   onFinish,
@@ -11,18 +9,13 @@ export default function IntroPage({
   error = "",
   nextPrayerName = "",
   nextPrayerCountdown = "",
-  onRetry,
   minDisplayMs = 900,
 }) {
   const [fading, setFading] = useState(false);
   const [mountedAt] = useState(() => performance.now());
-  const [skipAutoLoader, setSkipAutoLoader] = useState(() => {
-    try {
-      return localStorage.getItem(SKIP_LOADER_STORAGE_KEY) === "1";
-    } catch {
-      return false;
-    }
-  });
+
+  const finishingRef = useRef(false);
+  const finishTimerRef = useRef(null);
 
   const isAppReady = Boolean(hasTimings && hasDates && !loading);
 
@@ -36,43 +29,39 @@ export default function IntroPage({
   }, [city, hasDates, hasTimings, loading]);
 
   const finishLoading = useCallback(() => {
+    if (finishingRef.current) return;
+    finishingRef.current = true;
     setFading(true);
-    setTimeout(() => {
+    finishTimerRef.current = setTimeout(() => {
       onFinish?.();
     }, 220);
   }, [onFinish]);
 
   useEffect(() => {
-    if (!isAppReady) return;
+    return () => {
+      if (finishTimerRef.current) {
+        clearTimeout(finishTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isAppReady || finishingRef.current) return;
 
     const elapsed = performance.now() - mountedAt;
-    const remaining = skipAutoLoader ? 80 : Math.max(0, minDisplayMs - elapsed);
+    const remaining = Math.max(0, minDisplayMs - elapsed);
 
     const timer = setTimeout(() => {
       finishLoading();
     }, remaining);
 
     return () => clearTimeout(timer);
-  }, [isAppReady, mountedAt, minDisplayMs, skipAutoLoader, finishLoading]);
-
-  const toggleSkipPreference = () => {
-    const nextVal = !skipAutoLoader;
-    setSkipAutoLoader(nextVal);
-    try {
-      if (nextVal) {
-        localStorage.setItem(SKIP_LOADER_STORAGE_KEY, "1");
-      } else {
-        localStorage.removeItem(SKIP_LOADER_STORAGE_KEY);
-      }
-    } catch {
-      // تجاهل أخطاء التخزين المحلي
-    }
-  };
+  }, [isAppReady, mountedAt, minDisplayMs, finishLoading]);
 
   return (
     <div
       dir="rtl"
-      className={`fixed inset-0 z-50 flex flex-col items-center justify-between px-5 py-8 bg-slate-950 text-slate-100 select-none transition-opacity duration-200 ${
+      className={`fixed inset-0 z-50 flex flex-col items-center justify-between px-5 py-7 bg-slate-950 text-slate-100 select-none overflow-hidden transition-opacity duration-200 ${
         fading ? "opacity-0 pointer-events-none" : "opacity-100"
       }`}
     >
@@ -80,26 +69,26 @@ export default function IntroPage({
       <div className="pointer-events-none fixed -top-24 -right-24 w-80 h-80 rounded-full bg-emerald-500/20 blur-3xl" />
       <div className="pointer-events-none fixed bottom-10 -left-24 w-80 h-80 rounded-full bg-teal-400/15 blur-3xl" />
 
-      {/* شريط علوي */}
+      {/* شريط علوي يحتوي على زر الدخول فقط */}
       <div className="relative z-10 w-full max-w-md flex items-center justify-between gap-2 text-xs">
-        <span className="px-3 py-1 rounded-full bg-white/[0.06] border border-emerald-400/25 text-emerald-300 font-semibold truncate">
-          {city} • تحميل التطبيق
+        <span className="px-3.5 py-1.5 rounded-full bg-white/[0.06] border border-emerald-400/25 text-emerald-300 font-semibold truncate">
+          {city || "الجزائر"} • مواقيت الصلاة
         </span>
 
         <button
           type="button"
           onClick={finishLoading}
-          className="px-3 py-1 rounded-full bg-emerald-500/25 hover:bg-emerald-500/35 border border-emerald-400/40 text-emerald-200 font-bold transition shrink-0"
+          className="px-4 py-1.5 rounded-full bg-emerald-500/25 hover:bg-emerald-500/35 active:scale-95 border border-emerald-400/45 text-emerald-100 font-bold shadow-lg shadow-emerald-950/40 transition shrink-0"
         >
           {isAppReady ? "فتح التطبيق ✓" : "دخول الآن"}
         </button>
       </div>
 
       {/* بطاقة المسجد الضخم المفصل الذي يفتح بابه */}
-      <div className="relative z-10 w-full max-w-md bg-white/[0.04] backdrop-blur-xl border border-white/15 rounded-3xl p-4 shadow-2xl shadow-black/40">
+      <div className="relative z-10 w-full max-w-md bg-white/[0.04] backdrop-blur-xl border border-white/15 rounded-3xl p-4 sm:p-5 shadow-2xl shadow-black/40">
         <svg
           viewBox="0 0 360 215"
-          className="w-full h-52 overflow-visible"
+          className="w-full h-52 sm:h-56 overflow-visible"
           role="img"
           aria-label="مسجد ضخم مفصل يفتح أبوابه الرئيسية"
         >
@@ -135,9 +124,30 @@ export default function IntroPage({
           />
 
           {/* ساحة وأرضية المسجد */}
-          <rect x="24" y="182" width="312" height="4" rx="2" fill="rgba(255,255,255,0.16)" />
-          <rect x="132" y="176" width="96" height="6" rx="2" fill="rgba(52,211,153,0.22)" />
-          <rect x="140" y="170" width="80" height="6" rx="2" fill="rgba(52,211,153,0.3)" />
+          <rect
+            x="24"
+            y="182"
+            width="312"
+            height="4"
+            rx="2"
+            fill="rgba(255,255,255,0.16)"
+          />
+          <rect
+            x="132"
+            y="176"
+            width="96"
+            height="6"
+            rx="2"
+            fill="rgba(52,211,153,0.22)"
+          />
+          <rect
+            x="140"
+            y="170"
+            width="80"
+            height="6"
+            rx="2"
+            fill="rgba(52,211,153,0.3)"
+          />
 
           {/* المئذنة اليسرى الضخمة */}
           <g>
@@ -151,12 +161,38 @@ export default function IntroPage({
               stroke="rgba(167,243,208,0.45)"
               strokeWidth="1.5"
             />
-            {/* شرفات المئذنة اليسرى */}
-            <rect x="40" y="88" width="28" height="4" rx="1.5" fill="#34d399" fillOpacity="0.6" />
-            <rect x="41" y="64" width="26" height="3.5" rx="1.5" fill="#34d399" fillOpacity="0.5" />
-            {/* قمة المئذنة اليسرى */}
-            <path d="M44 44 Q54 20 64 44 Z" fill="url(#domeGrad)" stroke="#34d399" strokeWidth="1.5" />
-            <line x1="54" y1="22" x2="54" y2="12" stroke="#a7f3d0" strokeWidth="1.6" />
+            <rect
+              x="40"
+              y="88"
+              width="28"
+              height="4"
+              rx="1.5"
+              fill="#34d399"
+              fillOpacity="0.6"
+            />
+            <rect
+              x="41"
+              y="64"
+              width="26"
+              height="3.5"
+              rx="1.5"
+              fill="#34d399"
+              fillOpacity="0.5"
+            />
+            <path
+              d="M44 44 Q54 20 64 44 Z"
+              fill="url(#domeGrad)"
+              stroke="#34d399"
+              strokeWidth="1.5"
+            />
+            <line
+              x1="54"
+              y1="22"
+              x2="54"
+              y2="12"
+              stroke="#a7f3d0"
+              strokeWidth="1.6"
+            />
             <circle cx="54" cy="11" r="2.6" fill="#6ee7b7" />
           </g>
 
@@ -172,12 +208,38 @@ export default function IntroPage({
               stroke="rgba(167,243,208,0.45)"
               strokeWidth="1.5"
             />
-            {/* شرفات المئذنة اليمنى */}
-            <rect x="292" y="88" width="28" height="4" rx="1.5" fill="#34d399" fillOpacity="0.6" />
-            <rect x="293" y="64" width="26" height="3.5" rx="1.5" fill="#34d399" fillOpacity="0.5" />
-            {/* قمة المئذنة اليمنى */}
-            <path d="M296 44 Q306 20 316 44 Z" fill="url(#domeGrad)" stroke="#34d399" strokeWidth="1.5" />
-            <line x1="306" y1="22" x2="306" y2="12" stroke="#a7f3d0" strokeWidth="1.6" />
+            <rect
+              x="292"
+              y="88"
+              width="28"
+              height="4"
+              rx="1.5"
+              fill="#34d399"
+              fillOpacity="0.6"
+            />
+            <rect
+              x="293"
+              y="64"
+              width="26"
+              height="3.5"
+              rx="1.5"
+              fill="#34d399"
+              fillOpacity="0.5"
+            />
+            <path
+              d="M296 44 Q306 20 316 44 Z"
+              fill="url(#domeGrad)"
+              stroke="#34d399"
+              strokeWidth="1.5"
+            />
+            <line
+              x1="306"
+              y1="22"
+              x2="306"
+              y2="12"
+              stroke="#a7f3d0"
+              strokeWidth="1.6"
+            />
             <circle cx="306" cy="11" r="2.6" fill="#6ee7b7" />
           </g>
 
@@ -205,7 +267,6 @@ export default function IntroPage({
             stroke="#6ee7b7"
             strokeWidth="2"
           />
-          {/* زخرفة القبة الرئيسية */}
           <path
             d="M144 92 Q180 42 216 92"
             fill="none"
@@ -213,8 +274,21 @@ export default function IntroPage({
             strokeWidth="1.2"
             strokeDasharray="4 4"
           />
-          <line x1="180" y1="36" x2="180" y2="18" stroke="#a7f3d0" strokeWidth="2" />
-          <circle cx="180" cy="17" r="3.4" fill="#6ee7b7" className="masjid-lamp" />
+          <line
+            x1="180"
+            y1="36"
+            x2="180"
+            y2="18"
+            stroke="#a7f3d0"
+            strokeWidth="2"
+          />
+          <circle
+            cx="180"
+            cy="17"
+            r="3.4"
+            fill="#6ee7b7"
+            className="masjid-lamp"
+          />
 
           {/* جسم المسجد الرئيسي */}
           <rect
@@ -404,20 +478,9 @@ export default function IntroPage({
         `}</style>
 
         {/* حالة التحميل الحقيقي */}
-        <div className="mt-2 text-center space-y-1">
+        <div className="mt-2.5 text-center space-y-1">
           {error ? (
-            <div className="space-y-2">
-              <p className="text-xs font-bold text-amber-300">{error}</p>
-              {onRetry && (
-                <button
-                  type="button"
-                  onClick={onRetry}
-                  className="px-3 py-1 rounded-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-[11px] font-bold transition"
-                >
-                  إعادة المحاولة
-                </button>
-              )}
-            </div>
+            <p className="text-xs font-bold text-amber-300">{error}</p>
           ) : (
             <>
               <p className="text-sm font-bold text-emerald-300">
@@ -451,32 +514,20 @@ export default function IntroPage({
         </div>
       </div>
 
-      {/* شريط التقدم الحقيقي وخيار التفضيل */}
-      <div className="relative z-10 w-full max-w-md space-y-2.5">
-        <div className="space-y-1">
-          <div className="flex justify-between text-[11px] text-slate-400">
-            <span>
-              {hasTimings ? "مواقيت المدينة جاهزة" : "بانتظار مواقيت المدينة"}
-            </span>
-            <span className="font-mono text-emerald-300">{realProgress}%</span>
-          </div>
-          <div className="w-full h-2 rounded-full bg-white/[0.06] overflow-hidden border border-white/10">
-            <div
-              style={{ width: `${realProgress}%` }}
-              className="h-full bg-gradient-to-r from-emerald-400 to-teal-300 transition-all duration-300"
-            />
-          </div>
+      {/* شريط التقدم الحقيقي */}
+      <div className="relative z-10 w-full max-w-md space-y-1.5">
+        <div className="flex justify-between text-[11px] text-slate-400">
+          <span>
+            {hasTimings ? "مواقيت المدينة جاهزة" : "بانتظار مواقيت المدينة"}
+          </span>
+          <span className="font-mono text-emerald-300">{realProgress}%</span>
         </div>
-
-        <label className="flex items-center justify-center gap-2 text-[11px] text-slate-400 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={skipAutoLoader}
-            onChange={toggleSkipPreference}
-            className="accent-emerald-400 rounded cursor-pointer"
+        <div className="w-full h-2 rounded-full bg-white/[0.06] overflow-hidden border border-white/10">
+          <div
+            style={{ width: `${realProgress}%` }}
+            className="h-full bg-gradient-to-r from-emerald-400 to-teal-300 transition-all duration-300"
           />
-          <span>إغلاق شاشة التحميل تلقائياً بأقصى سرعة</span>
-        </label>
+        </div>
       </div>
     </div>
   );

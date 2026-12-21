@@ -74,9 +74,27 @@ export default function TasbihPage() {
 
   const triggerHaptic = useCallback(
     (isGoalReached) => {
-      if (!vibrateEnabled || typeof navigator === "undefined") return;
-      if (typeof navigator.vibrate === "function") {
-        navigator.vibrate(isGoalReached ? [45, 55, 45] : 14);
+      if (!vibrateEnabled) return;
+
+      const durationMs = isGoalReached ? 65 : 24;
+
+      try {
+        const nativeVibrate = window?.SalatukNative?.vibrate;
+        if (typeof nativeVibrate === "function") {
+          nativeVibrate(durationMs);
+          return;
+        }
+      } catch {
+        // الانتقال لاهتزاز المتصفح عند عدم توفر الجسر الأصلي
+      }
+
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        try {
+          navigator.vibrate(0);
+          navigator.vibrate(isGoalReached ? [50, 60, 50] : durationMs);
+        } catch {
+          // تجاهل إذا منع النظام الاهتزاز
+        }
       }
     },
     [vibrateEnabled]
@@ -185,15 +203,15 @@ export default function TasbihPage() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       {/* شريط اختيار الذكر والهدف */}
-      <div className="bg-white/[0.04] backdrop-blur-xl border border-white/15 rounded-3xl p-4 shadow-xl shadow-black/25">
-        <div className="flex items-center justify-between mb-2.5">
-          <span className="text-xs text-slate-400">اختر الذكر</span>
+      <div className="bg-white/[0.04] backdrop-blur-xl border border-white/15 rounded-3xl p-4 sm:p-5 shadow-xl shadow-black/25 space-y-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-slate-400">اختر الذكر</span>
           <button
             type="button"
             onClick={() => setVibrateEnabled((v) => !v)}
-            className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition ${
+            className={`px-3 py-1 rounded-full text-[11px] font-medium border transition ${
               vibrateEnabled
                 ? "bg-emerald-500/20 text-emerald-300 border-emerald-400/35"
                 : "bg-white/[0.04] text-slate-400 border-white/10"
@@ -223,9 +241,9 @@ export default function TasbihPage() {
           })}
         </div>
 
-        <div className="mt-4 pt-3 border-t border-white/10 flex items-center justify-between gap-2">
+        <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-2">
           <span className="text-xs text-slate-400">هدف الدورة:</span>
-          <div className="flex gap-1.5">
+          <div className="flex items-center gap-1.5">
             {TARGET_OPTIONS.map((opt) => {
               const active = target === opt;
               return (
@@ -233,7 +251,7 @@ export default function TasbihPage() {
                   key={opt}
                   type="button"
                   onClick={() => handleSelectTarget(opt)}
-                  className={`px-2.5 py-1 rounded-full text-xs font-mono border transition ${
+                  className={`px-3 py-1 rounded-full text-xs font-mono border transition ${
                     active
                       ? "bg-emerald-500/25 text-emerald-200 border-emerald-400/40"
                       : "bg-white/[0.03] text-slate-400 border-white/10 hover:text-slate-200"
@@ -248,28 +266,35 @@ export default function TasbihPage() {
       </div>
 
       {/* بطاقة السبحة (حبة واحدة في كل سحبة) */}
-      <div className="bg-white/[0.04] backdrop-blur-xl border border-white/15 rounded-3xl p-6 text-center shadow-2xl shadow-black/30">
-        <p className="text-xl font-bold text-emerald-300 mb-1">{phrase}</p>
+      <div className="bg-white/[0.04] backdrop-blur-xl border border-white/15 rounded-3xl p-5 sm:p-6 text-center shadow-2xl shadow-black/30 space-y-4">
+        <div className="space-y-1">
+          <p className="text-xl sm:text-2xl font-bold text-emerald-300">
+            {phrase}
+          </p>
 
-        <div className="text-xs text-slate-400 mb-3">
-          {hasTarget ? (
-            <>
-              الدورة الحالية:{" "}
-              <span className="font-mono text-slate-200">{currentInCycle}</span> /{" "}
-              <span className="font-mono text-slate-200">{target}</span>
-              {completedCycles > 0 && (
-                <span className="mr-2 text-emerald-400 font-semibold">
-                  • {completedCycles} مكتملة
+          <div className="text-xs text-slate-400">
+            {hasTarget ? (
+              <span className="inline-flex items-center gap-1.5 flex-wrap justify-center">
+                <span>الدورة الحالية:</span>
+                <span className="font-mono text-slate-200">
+                  {currentInCycle}
                 </span>
-              )}
-            </>
-          ) : (
-            <span>عداد مفتوح بلا حد</span>
-          )}
+                <span>/</span>
+                <span className="font-mono text-slate-200">{target}</span>
+                {completedCycles > 0 && (
+                  <span className="text-emerald-400 font-semibold">
+                    ({completedCycles} مكتملة)
+                  </span>
+                )}
+              </span>
+            ) : (
+              <span>عداد مفتوح بلا حد</span>
+            )}
+          </div>
         </div>
 
         {hasTarget && (
-          <div className="w-full h-2 rounded-full bg-white/[0.07] overflow-hidden mb-4 border border-white/10">
+          <div className="max-w-sm mx-auto w-full h-2 rounded-full bg-white/[0.07] overflow-hidden border border-white/10">
             <div
               style={{ width: `${progressPercent}%` }}
               className="h-full bg-gradient-to-r from-emerald-400 to-teal-300 transition-all duration-300 ease-out"
@@ -277,87 +302,94 @@ export default function TasbihPage() {
           </div>
         )}
 
-        <div className="inline-block bg-black/30 backdrop-blur-md border border-white/10 px-7 py-2.5 rounded-2xl mb-4">
+        <div className="inline-block bg-black/30 backdrop-blur-md border border-white/10 px-7 py-2.5 rounded-2xl">
           <span className="text-4xl font-mono font-black text-white tracking-wider">
             {count}
           </span>
         </div>
 
         {/* مسار السحب لحبة واحدة في كل سحبة */}
-        <div
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={finishDrag}
-          onPointerCancel={finishDrag}
-          style={{ touchAction: "none" }}
-          className="relative h-28 my-2 cursor-grab active:cursor-grabbing select-none overflow-hidden rounded-2xl bg-black/20 border border-white/[0.07]"
-        >
-          <div className="absolute inset-x-3 top-1/2 -translate-y-1/2 h-[2px] bg-gradient-to-r from-transparent via-emerald-400/40 to-transparent" />
-          <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.9)]" />
-
+        <div className="space-y-2">
           <div
-            style={{
-              transform: `translateX(${trackX}px)`,
-              transition: isDragging
-                ? "none"
-                : "transform 320ms cubic-bezier(0.22, 1, 0.36, 1)",
-            }}
-            className="absolute inset-0 flex items-center justify-center"
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={finishDrag}
+            onPointerCancel={finishDrag}
+            style={{ touchAction: "none" }}
+            className="relative h-24 sm:h-28 cursor-grab active:cursor-grabbing select-none overflow-hidden rounded-2xl bg-black/20 border border-white/[0.07]"
           >
-            {beadIndices.map((beadIndex) => {
-              const beadPosX = beadIndex * BEAD_SPACING;
-              const currentVisualOffset = beadPosX + trackX;
-              const distanceFromCenter = Math.abs(currentVisualOffset);
+            <div className="absolute inset-x-3 top-1/2 -translate-y-1/2 h-[2px] bg-gradient-to-r from-transparent via-emerald-400/40 to-transparent" />
+            <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.9)]" />
 
-              const proximity = Math.max(0, 1 - distanceFromCenter / (BEAD_SPACING * 2));
-              const scale = 0.72 + proximity * 0.42;
-              const opacity = 0.38 + proximity * 0.62;
-              const isFocused = distanceFromCenter < BEAD_SPACING * 0.45;
-              const isMilestone =
-                hasTarget && beadIndex > 0 && beadIndex % target === 0;
+            <div
+              style={{
+                transform: `translateX(${trackX}px)`,
+                transition: isDragging
+                  ? "none"
+                  : "transform 320ms cubic-bezier(0.22, 1, 0.36, 1)",
+              }}
+              className="absolute inset-0 flex items-center justify-center"
+            >
+              {beadIndices.map((beadIndex) => {
+                const beadPosX = beadIndex * BEAD_SPACING;
+                const currentVisualOffset = beadPosX + trackX;
+                const distanceFromCenter = Math.abs(currentVisualOffset);
 
-              return (
-                <button
-                  key={beadIndex}
-                  type="button"
-                  onClick={() => {
-                    if (!movedDuringDragRef.current) {
-                      handleStepOnce();
-                    }
-                  }}
-                  aria-label="تسبيح"
-                  style={{
-                    transform: `translateX(${beadPosX}px) scale(${scale.toFixed(3)})`,
-                    opacity: opacity.toFixed(2),
-                    transition: isDragging
-                      ? "opacity 120ms ease-out"
-                      : "transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 250ms ease-out",
-                  }}
-                  className={`absolute w-14 h-14 rounded-full flex items-center justify-center ${
-                    isFocused
-                      ? "bg-gradient-to-br from-emerald-300/70 via-emerald-500/50 to-teal-900/80 backdrop-blur-md border-2 border-emerald-200/80 shadow-[0_0_24px_rgba(16,185,129,0.5)] z-10"
-                      : isMilestone
-                      ? "bg-gradient-to-br from-amber-300/45 to-emerald-700/45 backdrop-blur-md border border-amber-200/50"
-                      : "bg-gradient-to-br from-white/[0.2] via-white/[0.06] to-slate-900/70 backdrop-blur-md border border-white/20"
-                  }`}
-                >
-                  <span className="w-2.5 h-2.5 rounded-full bg-white/45 -translate-x-1.5 -translate-y-1.5" />
-                </button>
-              );
-            })}
+                const proximity = Math.max(
+                  0,
+                  1 - distanceFromCenter / (BEAD_SPACING * 2)
+                );
+                const scale = 0.72 + proximity * 0.42;
+                const opacity = 0.38 + proximity * 0.62;
+                const isFocused = distanceFromCenter < BEAD_SPACING * 0.45;
+                const isMilestone =
+                  hasTarget && beadIndex > 0 && beadIndex % target === 0;
+
+                return (
+                  <button
+                    key={beadIndex}
+                    type="button"
+                    onClick={() => {
+                      if (!movedDuringDragRef.current) {
+                        handleStepOnce();
+                      }
+                    }}
+                    aria-label="تسبيح"
+                    style={{
+                      transform: `translateX(${beadPosX}px) scale(${scale.toFixed(
+                        3
+                      )})`,
+                      opacity: opacity.toFixed(2),
+                      transition: isDragging
+                        ? "opacity 120ms ease-out"
+                        : "transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 250ms ease-out",
+                    }}
+                    className={`absolute w-14 h-14 rounded-full flex items-center justify-center ${
+                      isFocused
+                        ? "bg-gradient-to-br from-emerald-300/70 via-emerald-500/50 to-teal-900/80 backdrop-blur-md border-2 border-emerald-200/80 shadow-[0_0_24px_rgba(16,185,129,0.5)] z-10"
+                        : isMilestone
+                        ? "bg-gradient-to-br from-amber-300/45 to-emerald-700/45 backdrop-blur-md border border-amber-200/50"
+                        : "bg-gradient-to-br from-white/[0.2] via-white/[0.06] to-slate-900/70 backdrop-blur-md border border-white/20"
+                    }`}
+                  >
+                    <span className="w-2.5 h-2.5 rounded-full bg-white/45 -translate-x-1.5 -translate-y-1.5" />
+                  </button>
+                );
+              })}
+            </div>
           </div>
+
+          <p className="text-xs text-slate-400">
+            اسحب حبة واحدة في كل مرة أو انقر • إجمالي التسبيحات:{" "}
+            <span className="font-mono text-emerald-300">{totalCount}</span>
+          </p>
         </div>
 
-        <p className="text-[11px] text-slate-400 mt-2 mb-5">
-          اسحب حبة واحدة في كل مرة أو انقر • إجمالي التسبيحات:{" "}
-          <span className="font-mono text-emerald-300">{totalCount}</span>
-        </p>
-
-        <div className="flex gap-3 justify-center">
+        <div className="flex gap-3 justify-center pt-1">
           <button
             type="button"
             onClick={handleStepOnce}
-            className="flex-1 max-w-[210px] bg-emerald-500/85 hover:bg-emerald-500 text-white py-3.5 rounded-full font-bold text-base backdrop-blur-md border border-emerald-300/25 shadow-lg shadow-emerald-950/40 transition active:scale-95"
+            className="flex-1 max-w-[220px] bg-emerald-500/85 hover:bg-emerald-500 text-white py-3.5 rounded-full font-bold text-base backdrop-blur-md border border-emerald-300/25 shadow-lg shadow-emerald-950/40 transition active:scale-95"
           >
             تسبيح
           </button>

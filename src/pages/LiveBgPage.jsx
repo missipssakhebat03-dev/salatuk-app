@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 
 export const LIVE_BG_STORAGE_KEY = "salatuk_live_bg";
 export const LIVE_BG_SPEED_KEY = "salatuk_live_bg_speed";
@@ -26,29 +26,57 @@ const SPEEDS = {
 };
 
 const SCREEN_STARS = [
-  { top: "8%", left: "14%", size: 2.5, delay: "0s", dur: "3.6s", opacity: 0.85 },
-  { top: "13%", left: "78%", size: 2, delay: "0.9s", dur: "4.4s", opacity: 0.75 },
-  { top: "19%", left: "42%", size: 1.8, delay: "1.6s", dur: "3.9s", opacity: 0.65 },
-  { top: "24%", left: "88%", size: 2.8, delay: "0.4s", dur: "4.8s", opacity: 0.9 },
-  { top: "29%", left: "22%", size: 2.2, delay: "2.1s", dur: "4.2s", opacity: 0.8 },
-  { top: "36%", left: "63%", size: 1.8, delay: "1.2s", dur: "3.5s", opacity: 0.7 },
-  { top: "42%", left: "10%", size: 2.4, delay: "2.7s", dur: "4.6s", opacity: 0.85 },
-  { top: "48%", left: "82%", size: 2, delay: "0.7s", dur: "4.1s", opacity: 0.75 },
-  { top: "54%", left: "34%", size: 2.6, delay: "1.9s", dur: "4.5s", opacity: 0.9 },
-  { top: "61%", left: "69%", size: 1.8, delay: "2.4s", dur: "3.8s", opacity: 0.7 },
-  { top: "67%", left: "18%", size: 2.2, delay: "1.1s", dur: "4.3s", opacity: 0.8 },
-  { top: "73%", left: "86%", size: 2.5, delay: "0.3s", dur: "3.7s", opacity: 0.85 },
-  { top: "79%", left: "48%", size: 2, delay: "2.2s", dur: "4.7s", opacity: 0.75 },
-  { top: "85%", left: "26%", size: 2.4, delay: "1.5s", dur: "4s", opacity: 0.85 },
-  { top: "90%", left: "74%", size: 1.8, delay: "0.6s", dur: "4.2s", opacity: 0.7 },
+  { top: "6%", left: "14%", size: 2.8, delay: "0s", dur: "3.6s", opacity: 0.95, sparkle: true },
+  { top: "10%", left: "53%", size: 2, delay: "1.4s", dur: "4.5s", opacity: 0.85, sparkle: false },
+  { top: "13%", left: "78%", size: 2.4, delay: "0.9s", dur: "4.4s", opacity: 0.9, sparkle: false },
+  { top: "16%", left: "29%", size: 2, delay: "2.3s", dur: "3.9s", opacity: 0.85, sparkle: false },
+  { top: "19%", left: "42%", size: 2.2, delay: "1.6s", dur: "3.9s", opacity: 0.85, sparkle: false },
+  { top: "22%", left: "6%", size: 2.4, delay: "1.8s", dur: "4.1s", opacity: 0.9, sparkle: false },
+  { top: "24%", left: "88%", size: 3.2, delay: "0.4s", dur: "4.8s", opacity: 1, sparkle: true },
+  { top: "29%", left: "22%", size: 2.4, delay: "2.1s", dur: "4.2s", opacity: 0.9, sparkle: false },
+  { top: "32%", left: "93%", size: 2, delay: "2.6s", dur: "3.7s", opacity: 0.85, sparkle: false },
+  { top: "36%", left: "63%", size: 2.2, delay: "1.2s", dur: "3.5s", opacity: 0.85, sparkle: false },
+  { top: "39%", left: "49%", size: 2.8, delay: "0.5s", dur: "4.6s", opacity: 0.95, sparkle: true },
+  { top: "42%", left: "10%", size: 2.6, delay: "2.7s", dur: "4.6s", opacity: 0.9, sparkle: false },
+  { top: "48%", left: "82%", size: 2.2, delay: "0.7s", dur: "4.1s", opacity: 0.85, sparkle: false },
+  { top: "51%", left: "57%", size: 2, delay: "1.9s", dur: "3.8s", opacity: 0.85, sparkle: false },
+  { top: "54%", left: "34%", size: 3, delay: "1.9s", dur: "4.5s", opacity: 1, sparkle: true },
+  { top: "58%", left: "91%", size: 2.4, delay: "1.3s", dur: "4.3s", opacity: 0.9, sparkle: false },
+  { top: "61%", left: "69%", size: 2.2, delay: "2.4s", dur: "3.8s", opacity: 0.85, sparkle: false },
+  { top: "64%", left: "44%", size: 2, delay: "0.8s", dur: "4.4s", opacity: 0.85, sparkle: false },
+  { top: "67%", left: "18%", size: 2.5, delay: "1.1s", dur: "4.3s", opacity: 0.9, sparkle: false },
+  { top: "73%", left: "86%", size: 2.9, delay: "0.3s", dur: "3.7s", opacity: 0.95, sparkle: true },
+  { top: "76%", left: "7%", size: 2.1, delay: "2.5s", dur: "4.1s", opacity: 0.85, sparkle: false },
+  { top: "79%", left: 48, size: 2.2, delay: "2.2s", dur: "4.7s", opacity: 0.85, sparkle: false },
+  { top: "82%", left: "64%", size: 2.5, delay: "1.0s", dur: "3.9s", opacity: 0.9, sparkle: false },
+  { top: "85%", left: "26%", size: 2.8, delay: "1.5s", dur: "4s", opacity: 0.95, sparkle: true },
+  { top: "90%", left: "74%", size: 2.1, delay: "0.6s", dur: "4.2s", opacity: 0.85, sparkle: false },
+  { top: "93%", left: "13%", size: 2.4, delay: "1.7s", dur: "4.5s", opacity: 0.9, sparkle: false },
+].map((s) => ({
+  ...s,
+  left: typeof s.left === "number" ? `${s.left}%` : s.left,
+}));
+
+const BOX_STARS = [
+  { top: "18%", left: "12%", size: 2.4, delay: "0.2s", dur: "3.4s", opacity: 0.9, sparkle: true },
+  { top: "24%", left: "84%", size: 2, delay: "1.1s", dur: "4.1s", opacity: 0.8, sparkle: false },
+  { top: "52%", left: "22%", size: 1.9, delay: "1.9s", dur: "3.8s", opacity: 0.75, sparkle: false },
+  { top: "68%", left: "76%", size: 2.5, delay: "0.6s", dur: "4.3s", opacity: 0.9, sparkle: true },
+  { top: "78%", left: "44%", size: 1.8, delay: "2.4s", dur: "3.9s", opacity: 0.75, sparkle: false },
+  { top: "34%", left: "62%", size: 1.9, delay: "1.5s", dur: "4.0s", opacity: 0.8, sparkle: false },
 ];
 
 const PREVIEW_STARS = [
-  { top: "18%", left: "16%", size: 2.2, delay: "0s", dur: "3.2s" },
-  { top: "28%", left: "54%", size: 1.8, delay: "0.8s", dur: "3.8s" },
-  { top: "22%", left: "84%", size: 2.4, delay: "1.4s", dur: "3.5s" },
-  { top: "68%", left: "28%", size: 2, delay: "0.5s", dur: "4s" },
-  { top: "74%", left: "72%", size: 2.2, delay: "1.9s", dur: "3.4s" },
+  { top: "16%", left: "14%", size: 2.5, delay: "0s", dur: "3.2s", opacity: 0.95, sparkle: true },
+  { top: "24%", left: "36%", size: 1.8, delay: "1.1s", dur: "3.9s", opacity: 0.85, sparkle: false },
+  { top: "28%", left: "54%", size: 2.1, delay: "0.8s", dur: "3.8s", opacity: 0.85, sparkle: false },
+  { top: "19%", left: "70%", size: 1.9, delay: "1.7s", dur: "3.6s", opacity: 0.85, sparkle: false },
+  { top: "22%", left: "84%", size: 2.8, delay: "1.4s", dur: "3.5s", opacity: 0.95, sparkle: true },
+  { top: "64%", left: "12%", size: 1.9, delay: "2.1s", dur: "4.1s", opacity: 0.85, sparkle: false },
+  { top: "68%", left: "28%", size: 2.2, delay: "0.5s", dur: "4s", opacity: 0.85, sparkle: false },
+  { top: "58%", left: "52%", size: 2.6, delay: "1.2s", dur: "3.7s", opacity: 0.95, sparkle: true },
+  { top: "74%", left: "72%", size: 2.3, delay: "1.9s", dur: "3.4s", opacity: 0.9, sparkle: false },
+  { top: "66%", left: "88%", size: 2, delay: "0.4s", dur: "3.8s", opacity: 0.85, sparkle: false },
 ];
 
 function normalizeBgId(rawId) {
@@ -60,6 +88,143 @@ function normalizeBgId(rawId) {
 function normalizeSpeed(rawSpeed) {
   if (rawSpeed && SPEEDS[rawSpeed]) return rawSpeed;
   return "normal";
+}
+
+function readStoredSpeed() {
+  try {
+    return normalizeSpeed(localStorage.getItem(LIVE_BG_SPEED_KEY));
+  } catch {
+    return "normal";
+  }
+}
+
+function readStoredMotion() {
+  try {
+    const saved = localStorage.getItem(LIVE_BG_MOTION_KEY);
+    return saved === null ? true : saved === "1";
+  } catch {
+    return true;
+  }
+}
+
+function StarGlyph({ star, durScaled, motionEnabled }) {
+  const baseStyle = {
+    top: star.top,
+    left: star.left,
+    opacity: motionEnabled ? undefined : (star.opacity ?? 0.9),
+    animation: motionEnabled
+      ? `${star.sparkle ? "sparkleStarGlow" : "whiteStarGlow"} ${durScaled}s ease-in-out ${star.delay} infinite`
+      : "none",
+  };
+
+  if (star.sparkle) {
+    const px = Math.round(star.size * 4.4);
+    return (
+      <span
+        className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 will-change-transform flex items-center justify-center"
+        style={{
+          ...baseStyle,
+          width: `${px}px`,
+          height: `${px}px`,
+          filter: "drop-shadow(0 0 7px rgba(255, 255, 255, 0.95))",
+        }}
+      >
+        <svg viewBox="0 0 24 24" className="w-full h-full fill-white">
+          <path d="M12 0L14.3 9.7L24 12L14.3 14.3L12 24L9.7 14.3L0 12L9.7 9.7L12 0Z" />
+        </svg>
+      </span>
+    );
+  }
+
+  return (
+    <span
+      className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full bg-white will-change-transform"
+      style={{
+        ...baseStyle,
+        width: `${star.size}px`,
+        height: `${star.size}px`,
+        boxShadow:
+          "0 0 8px rgba(255, 255, 255, 0.95), 0 0 16px rgba(255, 255, 255, 0.6)",
+      }}
+    />
+  );
+}
+
+/**
+ * ضع هذا المكوّن داخل أي صندوق زجاجي لتظهر النجوم ونجوم (*) بوضوح داخله
+ * مثال:
+ * <div className="relative overflow-hidden bg-white/[0.04] backdrop-blur-xl ...">
+ *   <StarFieldOverlay variant="box" />
+ *   <div className="relative z-10">...محتوى الصندوق...</div>
+ * </div>
+ */
+export function StarFieldOverlay({
+  variant = "screen",
+  speed,
+  motionEnabled,
+  className = "",
+}) {
+  const effectiveSpeed = normalizeSpeed(speed ?? readStoredSpeed());
+  const effectiveMotion =
+    typeof motionEnabled === "boolean" ? motionEnabled : readStoredMotion();
+
+  const factor = SPEEDS[effectiveSpeed].factor;
+  const sourceStars =
+    variant === "preview"
+      ? PREVIEW_STARS
+      : variant === "box"
+      ? BOX_STARS
+      : SCREEN_STARS;
+
+  const stars = useMemo(
+    () =>
+      sourceStars.map((star, idx) => ({
+        ...star,
+        key: idx,
+        durScaled: (parseFloat(star.dur) * factor).toFixed(2),
+      })),
+    [sourceStars, factor]
+  );
+
+  return (
+    <div
+      aria-hidden="true"
+      className={`pointer-events-none absolute inset-0 overflow-hidden ${className}`}
+    >
+      {stars.map((star) => (
+        <StarGlyph
+          key={star.key}
+          star={star}
+          durScaled={star.durScaled}
+          motionEnabled={effectiveMotion}
+        />
+      ))}
+
+      <style>{`
+        @keyframes whiteStarGlow {
+          0%, 100% {
+            opacity: 0.35;
+            transform: translate(-50%, -50%) scale(0.85);
+          }
+          50% {
+            opacity: 1;
+            transform: translate(-50%, -50%) scale(1.28);
+          }
+        }
+
+        @keyframes sparkleStarGlow {
+          0%, 100% {
+            opacity: 0.4;
+            transform: translate(-50%, -50%) scale(0.75) rotate(0deg);
+          }
+          50% {
+            opacity: 1;
+            transform: translate(-50%, -50%) scale(1.32) rotate(18deg);
+          }
+        }
+      `}</style>
+    </div>
+  );
 }
 
 export function LiveBackgroundCanvas({
@@ -91,7 +256,7 @@ export function LiveBackgroundCanvas({
 
       {/* كتلة الظل الزمردي العلوية: تنساب نحو المنتصف وتلتقي وتنفصل */}
       <div
-        className="absolute -top-28 -right-24 rounded-full blur-[95px]"
+        className="absolute -top-28 -right-24 rounded-full blur-[95px] will-change-transform"
         style={{
           width: isSoft ? "26rem" : "21rem",
           height: isSoft ? "22rem" : "17rem",
@@ -105,7 +270,7 @@ export function LiveBackgroundCanvas({
 
       {/* كتلة الظل الزمردي السفلية: تتحرك من الأسفل لتندمج وتنفصل بهدوء */}
       <div
-        className="absolute -bottom-28 -left-24 rounded-full blur-[95px]"
+        className="absolute -bottom-28 -left-24 rounded-full blur-[95px] will-change-transform"
         style={{
           width: isSoft ? "26rem" : "21rem",
           height: isSoft ? "22rem" : "17rem",
@@ -117,38 +282,20 @@ export function LiveBackgroundCanvas({
         }}
       />
 
-      {/* نجوم بيضاء متوهجة موزعة عبر كامل الشاشة */}
-      <div className="absolute inset-0">
-        {SCREEN_STARS.map((star, idx) => {
-          const starDur = (parseFloat(star.dur) * factor).toFixed(2);
-          return (
-            <span
-              key={idx}
-              className="absolute rounded-full bg-white"
-              style={{
-                top: star.top,
-                left: star.left,
-                width: `${star.size}px`,
-                height: `${star.size}px`,
-                opacity: motionEnabled ? undefined : star.opacity,
-                boxShadow:
-                  "0 0 6px rgba(255, 255, 255, 0.9), 0 0 14px rgba(255, 255, 255, 0.45)",
-                animation: motionEnabled
-                  ? `whiteStarGlow ${starDur}s ease-in-out ${star.delay} infinite`
-                  : "none",
-              }}
-            />
-          );
-        })}
-      </div>
-
       {/* طبقة زيتية علوية خفيفة تحافظ على صفاء النص والزجاج */}
       <div
         className="absolute inset-0"
         style={{
           background:
-            "linear-gradient(180deg, rgba(2, 6, 23, 0.35) 0%, rgba(2, 6, 23, 0.12) 50%, rgba(2, 6, 23, 0.4) 100%)",
+            "linear-gradient(180deg, rgba(2, 6, 23, 0.32) 0%, rgba(2, 6, 23, 0.1) 50%, rgba(2, 6, 23, 0.36) 100%)",
         }}
+      />
+
+      <StarFieldOverlay
+        variant="screen"
+        speed={activeSpeed}
+        motionEnabled={motionEnabled}
+        className="z-[1]"
       />
 
       <style>{`
@@ -173,17 +320,6 @@ export function LiveBackgroundCanvas({
             opacity: 1;
           }
         }
-
-        @keyframes whiteStarGlow {
-          0%, 100% {
-            opacity: 0.22;
-            transform: scale(0.82);
-          }
-          50% {
-            opacity: 1;
-            transform: scale(1.25);
-          }
-        }
       `}</style>
     </div>
   );
@@ -197,22 +333,8 @@ export default function LiveBgPage({
   motionEnabled: controlledMotion,
   onToggleMotion,
 }) {
-  const [localMotion, setLocalMotion] = useState(() => {
-    try {
-      const saved = localStorage.getItem(LIVE_BG_MOTION_KEY);
-      return saved === null ? true : saved === "1";
-    } catch {
-      return true;
-    }
-  });
-
-  const [localSpeed, setLocalSpeed] = useState(() => {
-    try {
-      return normalizeSpeed(localStorage.getItem(LIVE_BG_SPEED_KEY));
-    } catch {
-      return "normal";
-    }
-  });
+  const [localMotion, setLocalMotion] = useState(readStoredMotion);
+  const [localSpeed, setLocalSpeed] = useState(readStoredSpeed);
 
   const motionEnabled =
     typeof controlledMotion === "boolean" ? controlledMotion : localMotion;
@@ -312,7 +434,7 @@ export default function LiveBgPage({
         {/* معاينة ناعمة للظل الزمردي والنجوم البيضاء المتوهجة */}
         <div className="relative h-24 rounded-xl overflow-hidden border border-emerald-400/20 bg-[#020617] flex items-center justify-center">
           <div
-            className="absolute -top-8 -right-8 w-36 h-36 rounded-full blur-2xl"
+            className="absolute -top-8 -right-8 w-36 h-36 rounded-full blur-2xl will-change-transform"
             style={{
               background:
                 "radial-gradient(circle, rgba(16,185,129,0.42) 0%, rgba(2,6,23,0) 75%)",
@@ -322,7 +444,7 @@ export default function LiveBgPage({
             }}
           />
           <div
-            className="absolute -bottom-8 -left-8 w-36 h-36 rounded-full blur-2xl"
+            className="absolute -bottom-8 -left-8 w-36 h-36 rounded-full blur-2xl will-change-transform"
             style={{
               background:
                 "radial-gradient(circle, rgba(20,184,166,0.38) 0%, rgba(2,6,23,0) 75%)",
@@ -332,23 +454,12 @@ export default function LiveBgPage({
             }}
           />
 
-          {PREVIEW_STARS.map((star, idx) => (
-            <span
-              key={idx}
-              className="absolute rounded-full bg-white"
-              style={{
-                top: star.top,
-                left: star.left,
-                width: `${star.size}px`,
-                height: `${star.size}px`,
-                boxShadow:
-                  "0 0 5px rgba(255, 255, 255, 0.9), 0 0 10px rgba(255, 255, 255, 0.45)",
-                animation: motionEnabled
-                  ? `whiteStarGlow ${(parseFloat(star.dur) * factor).toFixed(2)}s ease-in-out ${star.delay} infinite`
-                  : "none",
-              }}
-            />
-          ))}
+          <StarFieldOverlay
+            variant="preview"
+            speed={speed}
+            motionEnabled={motionEnabled}
+            className="z-[1]"
+          />
 
           <style>{`
             @keyframes previewSmoothTop {
@@ -361,7 +472,7 @@ export default function LiveBgPage({
             }
           `}</style>
 
-          <span className="relative z-10 px-3 py-1 rounded-full bg-slate-950/70 backdrop-blur-md border border-emerald-400/20 text-[10px] font-bold text-emerald-200">
+          <span className="relative z-10 px-3 py-1 rounded-full bg-slate-950/65 backdrop-blur-md border border-emerald-400/20 text-[10px] font-bold text-emerald-200">
             {currentItem.subtitle}
           </span>
         </div>
