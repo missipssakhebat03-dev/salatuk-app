@@ -41,6 +41,9 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
     private static final String KEY_ALARMS_JSON = "alarms_json";
     private static final String BRIDGE_TAG = "SalatukNativeBridgeAttached";
 
+    // Adjust this dp value up/down to match the exact vertical slot of your footer ad area
+    private static final int BANNER_BOTTOM_OFFSET_DP = 118;
+
     private BannerView bottomBanner;
     private String pendingPrayer = null;
     private String pendingTime = null;
@@ -342,13 +345,12 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
             }
         });
 
+        int baseBottomMargin = dpToPx(BANNER_BOTTOM_OFFSET_DP);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
         );
-        // Sits above the React bottom Navbar (~58dp) plus system navigation insets
-        int baseBottomMargin = dpToPx(64);
         params.bottomMargin = baseBottomMargin;
 
         addContentView(bottomBanner, params);
