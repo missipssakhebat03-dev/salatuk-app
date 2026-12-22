@@ -1,16 +1,22 @@
 package com.missipssa.salatuy;
 
+import android.Manifest;
 import android.app.AlarmManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -19,6 +25,10 @@ import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.widget.FrameLayout;
 import androidx.activity.EdgeToEdge;
+import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -28,12 +38,15 @@ import com.unity3d.ads.UnityAds;
 import com.unity3d.services.banners.BannerErrorInfo;
 import com.unity3d.services.banners.BannerView;
 import com.unity3d.services.banners.UnityBannerSize;
+import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity implements IUnityAdsInitializationListener {
 
+    private static final String TAG = "SalatukUnityAds";
     private static final String UNITY_GAME_ID = "800544402";
     private static final String BANNER_PLACEMENT = "BP_Banner_Android";
     private static final boolean TEST_MODE = true; // Set false only when publishing live
@@ -43,6 +56,10 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
     private static final String BRIDGE_TAG = "SalatukNativeBridgeAttached";
     private static final int FALLBACK_BOTTOM_OFFSET_DP = 68;
     private static final int BANNER_NUDGE_UP_DP = 6; // ~2mm upward shift
+
+    private static final int REQ_STARTUP_PERMISSIONS = 3001;
+    private static final String COUNTDOWN_CHANNEL_ID = "salatuk_countdown_channel";
+    private static final int COUNTDOWN_NOTIFICATION_ID = 4049;
 
     private BannerView bottomBanner;
     private String pendingPrayer = null;
@@ -59,8 +76,11 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
 
+        createCountdownNotificationChannel();
+        requestNotificationAndLocationPermissionsOnEntry();
+
         attachNativeBridge();
-        UnityAds.initialize(getApplicationContext(), UNITY_GAME_ID, TEST_MODE, this);
+        UnityAds.initialize(this, UNITY_GAME_ID, TEST_MODE, this);
         captureAdhanIntent(getIntent());
         scheduleBridgeAttachment();
     }
@@ -88,6 +108,116 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
         captureAdhanIntent(intent);
         scheduleBridgeAttachment();
         flushPendingAdhanToWebView();
+    }
+
+    /**
+     * Requests POST_NOTIFICATIONS (Android 13+) and runtime location permission on app entry
+     * without launching external Location Settings screens.
+     */
+    private void requestNotificationAndLocationPermissionsOnEntry() {
+        List<String> needed = new ArrayList<>();
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                needed.add(Manifest.permission.POST_NOTIFICATIONS);
+            }
+        }
+
+        boolean hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+        if (!hasFine && !hasCoarse) {
+            needed.add(Manifest.permission.ACCESS_FINE_LOCATION);
+            needed.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+        }
+
+        if (!needed.isEmpty()) {
+            ActivityCompat.requestPermissions(
+                    this,
+                    needed.toArray(new String[0]),
+                    REQ_STARTUP_PERMISSIONS
+            );
+        } else {
+            showOrUpdateCountdownNotification("الصلاة القادمة", "جاري حساب الوقت المتبقي...");
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_STARTUP_PERMISSIONS) {
+            boolean notifGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                    || ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                    == PackageManager.PERMISSION_GRANTED;
+            if (notifGranted) {
+                showOrUpdateCountdownNotification("الصلاة القادمة", "جاري حساب الوقت المتبقي...");
+            }
+        }
+    }
+
+    private void createCountdownNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) return;
+
+            NotificationChannel channel = new NotificationChannel(
+                    COUNTDOWN_CHANNEL_ID,
+                    "الوقت المتبقي للصلاة",
+                    NotificationManager.IMPORTANCE_LOW
+            );
+            channel.setDescription("إشعار ثابت يوضح الوقت المتبقي حتى الصلاة القادمة والأذان");
+            channel.setShowBadge(false);
+            channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            manager.createNotificationChannel(channel);
+        }
+    }
+
+    private void showOrUpdateCountdownNotification(String nextPrayerName, String timeRemainingText) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+        }
+
+        String safePrayer = (nextPrayerName == null || nextPrayerName.trim().isEmpty())
+                ? "الصلاة القادمة"
+                : nextPrayerName.trim();
+        String safeTimeLeft = (timeRemainingText == null || timeRemainingText.trim().isEmpty())
+                ? "--:--:--"
+                : timeRemainingText.trim();
+
+        Intent openIntent = new Intent(this, MainActivity.class);
+        openIntent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
+        );
+
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent openPendingIntent = PendingIntent.getActivity(this, 3099, openIntent, flags);
+
+        Notification notification = new NotificationCompat.Builder(this, COUNTDOWN_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle("المتبقي لصلاة " + safePrayer)
+                .setContentText("الوقت المتبقي للأذان: " + safeTimeLeft)
+                .setContentIntent(openPendingIntent)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setAutoCancel(false)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .build();
+
+        try {
+            NotificationManagerCompat.from(this).notify(COUNTDOWN_NOTIFICATION_ID, notification);
+        } catch (SecurityException ignored) {
+        }
     }
 
     private void enableLockScreenWake() {
@@ -356,16 +486,22 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
                 }
             });
         }
+
+        @JavascriptInterface
+        public void updateSalatCountdown(String nextPrayerName, String timeLeftText) {
+            runOnUiThread(() -> showOrUpdateCountdownNotification(nextPrayerName, timeLeftText));
+        }
     }
 
     @Override
     public void onInitializationComplete() {
+        Log.d(TAG, "UnityAds initialized successfully");
         runOnUiThread(this::loadBottomBanner);
     }
 
     @Override
     public void onInitializationFailed(UnityAds.UnityAdsInitializationError error, String message) {
-        // Keep app running normally if ad SDK initialization fails
+        Log.e(TAG, "UnityAds init failed: " + error + " | " + message);
     }
 
     private void applyBannerLayout() {
@@ -405,6 +541,7 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
         }
 
         bottomBanner.setLayoutParams(lp);
+        bottomBanner.bringToFront();
         bottomBanner.requestLayout();
     }
 
@@ -417,11 +554,13 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
         bottomBanner.setListener(new BannerView.IListener() {
             @Override
             public void onBannerLoaded(BannerView bannerAdView) {
+                Log.d(TAG, "Banner loaded: " + bannerAdView.getPlacementId());
                 bannerAdView.post(MainActivity.this::applyBannerLayout);
             }
 
             @Override
             public void onBannerShown(BannerView bannerAdView) {
+                Log.d(TAG, "Banner shown: " + bannerAdView.getPlacementId());
                 bannerAdView.post(MainActivity.this::applyBannerLayout);
             }
 
@@ -432,7 +571,7 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
 
             @Override
             public void onBannerFailedToLoad(BannerView bannerAdView, BannerErrorInfo errorInfo) {
-                // No fill or load error
+                Log.e(TAG, "Banner failed to load: " + errorInfo.errorCode + " | " + errorInfo.errorMessage);
             }
 
             @Override
