@@ -13,8 +13,8 @@ const INITIAL_COORDS = {
 const LAST_LOCATION_STORAGE_KEY = "salatuk_last_coords_v1";
 
 // عتبة السحب العمودي القوي
-const HARD_SWIPE_DISTANCE = 85;
-const HARD_SWIPE_VELOCITY = 0.55;
+const HARD_SWIPE_DISTANCE = 80;
+const HARD_SWIPE_VELOCITY = 0.5;
 
 const OVERPASS_ENDPOINTS = [
   "https://overpass-api.de/api/interpreter",
@@ -240,13 +240,14 @@ function getBrowserPosition(options) {
 }
 
 async function queryOverpassRadius(lat, lng, radiusMeters) {
-  const query = `[out:json][timeout:10];
+  const query = `[out:json][timeout:18];
 (
   nwr["amenity"="place_of_worship"]["religion"="muslim"](around:${radiusMeters},${lat},${lng});
   nwr["amenity"="mosque"](around:${radiusMeters},${lat},${lng});
   nwr["building"="mosque"](around:${radiusMeters},${lat},${lng});
+  nwr["amenity"="place_of_worship"]["name"~"مسجد|mosquée|mosque|masjid",i](around:${radiusMeters},${lat},${lng});
 );
-out center 35;`;
+out center 25;`;
 
   for (const endpoint of OVERPASS_ENDPOINTS) {
     try {
@@ -257,7 +258,7 @@ out center 35;`;
           headers: { "Content-Type": "text/plain;charset=UTF-8" },
           body: query,
         },
-        8500
+        8000
       );
       if (!res.ok) continue;
       const data = await res.json();
@@ -269,6 +270,48 @@ out center 35;`;
     }
   }
   return null;
+}
+
+async function queryNominatimFallback(lat, lng, radiusKm) {
+  const deltaLat = radiusKm / 111;
+  const deltaLng = radiusKm / Math.max(0.25, 111 * Math.cos((lat * Math.PI) / 180));
+  const viewbox = `${lng - deltaLng},${lat + deltaLat},${lng + deltaLng},${lat - deltaLat}`;
+
+  const queries = ["mosque", "مسجد"];
+  const collected = [];
+
+  for (const q of queries) {
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=json&limit=12&bounded=1&viewbox=${encodeURIComponent(
+        viewbox
+      )}&q=${encodeURIComponent(q)}`;
+      const res = await fetchWithTimeout(
+        url,
+        { headers: { Accept: "application/json" } },
+        7500
+      );
+      if (!res.ok) continue;
+      const rows = await res.json();
+      if (Array.isArray(rows)) {
+        for (const r of rows) {
+          const rLat = Number(r.lat);
+          const rLng = Number(r.lon);
+          if (Number.isNaN(rLat) || Number.isNaN(rLng)) continue;
+          const title = (r.display_name || "").split(",")[0]?.trim() || "مسجد";
+          collected.push({
+            id: `nom-${r.place_id || `${rLat}_${rLng}`}`,
+            lat: rLat,
+            lon: rLng,
+            tags: { name: title },
+          });
+        }
+      }
+    } catch {
+      // تجاهل خطأ استعلام احتياطي واحد
+    }
+  }
+
+  return collected;
 }
 
 const COMPASS_TICKS = Array.from({ length: 24 }, (_, idx) => idx * 15);
@@ -390,12 +433,13 @@ export default function HomePage({
     if (!el) return;
     const baseY = activePartRef.current === 0 ? 0 : -stageHeightRef.current;
     el.style.transition = animate
-      ? "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)"
+      ? "transform 260ms cubic-bezier(0.22, 1, 0.36, 1)"
       : "none";
     el.style.transform = `translate3d(0, ${baseY + deltaY}px, 0)`;
   }, []);
 
   useEffect(() => {
+    if (gestureRef.current.active) return;
     applyVerticalTransform(0, true);
   }, [activePart, stageHeight, applyVerticalTransform]);
 
@@ -412,7 +456,7 @@ export default function HomePage({
       if (!stageRef.current) return;
       const h = stageRef.current.clientHeight;
       if (h > 180) {
-        setStageHeight(h);
+        setStageHeight((prev) => (Math.abs(prev - h) > 1 ? h : prev));
       }
     };
 
@@ -484,78 +528,107 @@ export default function HomePage({
     return () => cancelAnimationFrame(rafId);
   }, []);
 
-  const fetchNearbyMasjids = useCallback(async (lat, lng) => {
-    setLoadingMasjids(true);
-    const radiiMeters = [5000, 15000, 30000];
+  const buildRankedMasjids = useCallback((lat, lng, elements, radiusMeters) => {
+    const seenKeys = new Set();
+    return elements
+      .map((el, idx) => {
+        const mLat = el.lat ?? el.center?.lat;
+        const mLng = el.lon ?? el.center?.lon;
+        if (typeof mLat !== "number" || typeof mLng !== "number") return null;
 
-    try {
-      let hadNetworkResponse = false;
+        const dist = distanceKm(lat, lng, mLat, mLng);
+        const bearing = calculateBearing(lat, lng, mLat, mLng);
+        const { name, isNamed } = extractMasjidName(el.tags || {}, bearing);
 
-      for (const radius of radiiMeters) {
-        const elements = await queryOverpassRadius(lat, lng, radius);
-        if (!Array.isArray(elements)) continue;
-        hadNetworkResponse = true;
+        const dedupeKey = `${name.trim().toLowerCase()}_${mLat.toFixed(
+          3
+        )}_${mLng.toFixed(3)}`;
+        if (seenKeys.has(dedupeKey)) return null;
+        seenKeys.add(dedupeKey);
 
-        const seenKeys = new Set();
-        const parsed = elements
-          .map((el, idx) => {
-            const mLat = el.lat ?? el.center?.lat;
-            const mLng = el.lon ?? el.center?.lon;
-            if (typeof mLat !== "number" || typeof mLng !== "number") return null;
-
-            const dist = distanceKm(lat, lng, mLat, mLng);
-            const bearing = calculateBearing(lat, lng, mLat, mLng);
-            const { name, isNamed } = extractMasjidName(el.tags || {}, bearing);
-
-            const dedupeKey = `${name.trim().toLowerCase()}_${mLat.toFixed(
-              3
-            )}_${mLng.toFixed(3)}`;
-            if (seenKeys.has(dedupeKey)) return null;
-            seenKeys.add(dedupeKey);
-
-            return {
-              id: String(el.id ?? `m-${radius}-${idx}`),
-              name,
-              isNamed,
-              bearing,
-              directionLabel: getCardinalArabic(bearing),
-              lat: mLat,
-              lng: mLng,
-              distKm: dist,
-            };
-          })
-          .filter(Boolean)
-          .sort((a, b) => {
-            if (a.isNamed !== b.isNamed) return a.isNamed ? -1 : 1;
-            return a.distKm - b.distKm;
-          })
-          .slice(0, 10);
-
-        if (parsed.length > 0) {
-          setMasjids(parsed);
-          setSelectedMasjidId(parsed[0].id);
-          setMasjidSourceNote(
-            `نطاق ${Math.round(radius / 1000)} كم • ${parsed.length} مساجد`
-          );
-          return;
-        }
-      }
-
-      setMasjids([]);
-      setSelectedMasjidId(null);
-      setMasjidSourceNote(
-        hadNetworkResponse
-          ? "لا توجد مساجد مسجلة حتى 30 كم"
-          : "تعذر الوصول لخوادم الخريطة حالياً"
-      );
-    } catch {
-      setMasjids([]);
-      setSelectedMasjidId(null);
-      setMasjidSourceNote("تعذر جلب المساجد (تحقق من الاتصال)");
-    } finally {
-      setLoadingMasjids(false);
-    }
+        return {
+          id: String(el.id ?? `m-${radiusMeters}-${idx}`),
+          name,
+          isNamed,
+          bearing,
+          directionLabel: getCardinalArabic(bearing),
+          lat: mLat,
+          lng: mLng,
+          distKm: dist,
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => {
+        if (a.isNamed !== b.isNamed) return a.isNamed ? -1 : 1;
+        return a.distKm - b.distKm;
+      })
+      .slice(0, 10);
   }, []);
+
+  const fetchNearbyMasjids = useCallback(
+    async (lat, lng) => {
+      setLoadingMasjids(true);
+      const radiiMeters = [5000, 15000, 30000];
+
+      try {
+        let hadNetworkResponse = false;
+
+        for (const radius of radiiMeters) {
+          const elements = await queryOverpassRadius(lat, lng, radius);
+          if (!Array.isArray(elements)) continue;
+          hadNetworkResponse = true;
+
+          const parsed = buildRankedMasjids(lat, lng, elements, radius);
+          if (parsed.length > 0) {
+            setMasjids(parsed);
+            setSelectedMasjidId(parsed[0].id);
+            setMasjidSourceNote(
+              `نطاق ${Math.round(radius / 1000)} كم • ${parsed.length} مساجد`
+            );
+            return;
+          }
+        }
+
+        // محاولة احتياطية عبر Nominatim إذا لم تُرجع Overpass نتائج أو تعطّلت
+        for (const radiusKm of [10, 30]) {
+          const fallbackElements = await queryNominatimFallback(
+            lat,
+            lng,
+            radiusKm
+          );
+          const parsedFallback = buildRankedMasjids(
+            lat,
+            lng,
+            fallbackElements,
+            radiusKm * 1000
+          );
+          if (parsedFallback.length > 0) {
+            setMasjids(parsedFallback);
+            setSelectedMasjidId(parsedFallback[0].id);
+            setMasjidSourceNote(
+              `نطاق ${radiusKm} كم • ${parsedFallback.length} مساجد`
+            );
+            return;
+          }
+        }
+
+        setMasjids([]);
+        setSelectedMasjidId(null);
+        setMasjidSourceNote(
+          hadNetworkResponse
+            ? "لا توجد مساجد مسجلة حتى 30 كم"
+            : "تعذر الوصول لخوادم الخريطة حالياً"
+        );
+      } catch {
+        setMasjids([]);
+        setSelectedMasjidId(null);
+        setMasjidSourceNote("تعذر جلب المساجد (تحقق من الاتصال)");
+      } finally {
+        setLoadingMasjids(false);
+      }
+    },
+    [buildRankedMasjids]
+  );
 
   const applyLocationCoords = useCallback(
     (lat, lng, label, statusText, persist = true, notifyParent = true) => {
@@ -820,6 +893,10 @@ export default function HomePage({
 
   const switchPart = useCallback(
     (nextIdx) => {
+      if (gestureRafRef.current) {
+        cancelAnimationFrame(gestureRafRef.current);
+        gestureRafRef.current = null;
+      }
       activePartRef.current = nextIdx;
       gestureRef.current.active = false;
       gestureRef.current.currentDelta = 0;
@@ -829,14 +906,19 @@ export default function HomePage({
     [applyVerticalTransform]
   );
 
-  const scheduleVerticalFrame = useCallback((delta) => {
-    if (gestureRafRef.current) {
-      cancelAnimationFrame(gestureRafRef.current);
-    }
-    gestureRafRef.current = requestAnimationFrame(() => {
-      applyVerticalTransform(delta, false);
-    });
-  }, [applyVerticalTransform]);
+  const scheduleVerticalFrame = useCallback(
+    (delta) => {
+      if (gestureRafRef.current) {
+        cancelAnimationFrame(gestureRafRef.current);
+      }
+      gestureRafRef.current = requestAnimationFrame(() => {
+        gestureRafRef.current = null;
+        if (!gestureRef.current.active) return;
+        applyVerticalTransform(delta, false);
+      });
+    },
+    [applyVerticalTransform]
+  );
 
   const beginGesture = (clientY, targetEl) => {
     const tag = targetEl?.tagName;
@@ -844,9 +926,15 @@ export default function HomePage({
       tag === "INPUT" ||
       tag === "BUTTON" ||
       tag === "LABEL" ||
-      tag === "A"
+      tag === "A" ||
+      targetEl?.closest?.("[data-masjid-list]")
     ) {
       return;
+    }
+
+    if (gestureRafRef.current) {
+      cancelAnimationFrame(gestureRafRef.current);
+      gestureRafRef.current = null;
     }
 
     gestureRef.current = {
@@ -874,6 +962,11 @@ export default function HomePage({
   const endGesture = useCallback(
     (finalClientY) => {
       if (!gestureRef.current.active) return;
+      if (gestureRafRef.current) {
+        cancelAnimationFrame(gestureRafRef.current);
+        gestureRafRef.current = null;
+      }
+
       const endY =
         typeof finalClientY === "number"
           ? finalClientY
@@ -891,7 +984,7 @@ export default function HomePage({
 
       const qualifiesAsHardSwipe =
         Math.abs(deltaY) >= HARD_SWIPE_DISTANCE ||
-        (Math.abs(deltaY) >= 45 && velocity >= HARD_SWIPE_VELOCITY);
+        (Math.abs(deltaY) >= 42 && velocity >= HARD_SWIPE_VELOCITY);
 
       if (qualifiesAsHardSwipe && deltaY < 0 && currentPart === 0) {
         switchPart(1);
@@ -1441,7 +1534,10 @@ export default function HomePage({
               </div>
 
               {/* قائمة المساجد */}
-              <div className="flex-1 min-h-0 overflow-y-auto space-y-1.5 pr-0.5">
+              <div
+                data-masjid-list="true"
+                className="flex-1 min-h-0 overflow-y-auto space-y-1.5 pr-0.5 touch-pan-y"
+              >
                 {loadingMasjids ? (
                   <div className="h-full flex items-center justify-center text-[11px] text-slate-400">
                     جاري البحث عن المساجد القريبة...

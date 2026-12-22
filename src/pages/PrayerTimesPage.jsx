@@ -422,7 +422,7 @@ export default function PrayerTimesPage({
     if (!el) return;
     const baseY = activePartRef.current === 0 ? 0 : -stageHeightRef.current;
     el.style.transition = animate
-      ? "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)"
+      ? "transform 260ms cubic-bezier(0.22, 1, 0.36, 1)"
       : "none";
     el.style.transform = `translate3d(0, ${baseY + deltaY}px, 0)`;
   }, []);
@@ -437,6 +437,7 @@ export default function PrayerTimesPage({
   }, []);
 
   useEffect(() => {
+    if (gestureRef.current.active) return;
     applyVerticalTransform(0, true);
   }, [activePart, stageHeight, applyVerticalTransform]);
 
@@ -470,7 +471,7 @@ export default function PrayerTimesPage({
       if (!stageRef.current) return;
       const h = stageRef.current.clientHeight;
       if (h > 200) {
-        setStageHeight(h);
+        setStageHeight((prev) => (Math.abs(prev - h) > 1 ? h : prev));
       }
     };
 
@@ -681,6 +682,10 @@ export default function PrayerTimesPage({
 
   const switchPart = useCallback(
     (nextIdx) => {
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
       activePartRef.current = nextIdx;
       gestureRef.current.active = false;
       gestureRef.current.currentDelta = 0;
@@ -694,7 +699,10 @@ export default function PrayerTimesPage({
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
     }
-    rafRef.current = requestAnimationFrame(fn);
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      fn();
+    });
   }, []);
 
   const beginGesture = (clientY, targetEl) => {
@@ -706,6 +714,11 @@ export default function PrayerTimesPage({
       tag === "A"
     ) {
       return;
+    }
+
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
     }
 
     gestureRef.current = {
@@ -725,7 +738,10 @@ export default function PrayerTimesPage({
       const rawDelta = clientY - gestureRef.current.startY;
       const clamped = Math.max(-100, Math.min(100, rawDelta * 0.6));
       gestureRef.current.currentDelta = clamped;
-      scheduleFrame(() => applyVerticalTransform(clamped, false));
+      scheduleFrame(() => {
+        if (!gestureRef.current.active) return;
+        applyVerticalTransform(clamped, false);
+      });
     },
     [applyVerticalTransform, scheduleFrame]
   );
@@ -733,6 +749,11 @@ export default function PrayerTimesPage({
   const endGesture = useCallback(
     (finalClientY) => {
       if (!gestureRef.current.active) return;
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+
       const endY =
         typeof finalClientY === "number"
           ? finalClientY
@@ -769,6 +790,10 @@ export default function PrayerTimesPage({
 
   const cycleDhikr = useCallback(
     (dir = 1) => {
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
       dhikrGestureRef.current.active = false;
       dhikrGestureRef.current.currentDelta = 0;
       setDhikrIndex(
@@ -800,7 +825,10 @@ export default function PrayerTimesPage({
       const dx = clientX - dhikrGestureRef.current.startX;
       const clamped = Math.max(-64, Math.min(64, dx * 0.55));
       dhikrGestureRef.current.currentDelta = clamped;
-      scheduleFrame(() => applyDhikrTransform(clamped, false));
+      scheduleFrame(() => {
+        if (!dhikrGestureRef.current.active) return;
+        applyDhikrTransform(clamped, false);
+      });
     },
     [applyDhikrTransform, scheduleFrame]
   );
@@ -808,6 +836,11 @@ export default function PrayerTimesPage({
   const endDhikrSwipe = useCallback(
     (finalClientX) => {
       if (!dhikrGestureRef.current.active) return;
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+
       const endX =
         typeof finalClientX === "number"
           ? finalClientX
