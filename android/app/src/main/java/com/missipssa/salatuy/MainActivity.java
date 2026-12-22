@@ -56,8 +56,8 @@ public class MainActivity extends BridgeActivity {
     private static final String ALARM_PREFS = "salatuk_alarm_prefs";
     private static final String KEY_ALARMS_JSON = "alarms_json";
     private static final String BRIDGE_TAG = "SalatukNativeBridgeAttached";
-    private static final int FALLBACK_BOTTOM_OFFSET_DP = 68;
-    private static final int BANNER_NUDGE_UP_DP = 6; // ~2mm upward shift
+    private static final int FALLBACK_BOTTOM_OFFSET_DP = 80;
+    private static final int BANNER_NUDGE_UP_DP = 16; // move banner higher above navbar
 
     private static final int REQ_STARTUP_PERMISSIONS = 3001;
     private static final String COUNTDOWN_CHANNEL_ID = "salatuk_countdown_channel";
