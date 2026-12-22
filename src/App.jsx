@@ -162,15 +162,13 @@ const NextPrayerCountdown = memo(function NextPrayerCountdown({ timings }) {
   if (!info.name) return null;
 
   return (
-    <p className="text-xs text-slate-300">
-      الصلاة القادمة:{" "}
-      <span className="font-bold text-emerald-200">{info.name}</span>{" "}
+    <span>
       {info.countdown && info.countdown !== "--:--:--" ? (
         <span dir="ltr" className="font-mono text-emerald-300">
           ({info.countdown})
         </span>
       ) : null}
-    </p>
+    </span>
   );
 });
 
@@ -220,6 +218,18 @@ function readExternalAdhanTrigger() {
   return null;
 }
 
+async function fetchJsonWithTimeout(url, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) return null;
+    return await response.json();
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 async function detectInitialCoords() {
   try {
     const cap = window?.Capacitor;
@@ -227,9 +237,15 @@ async function detectInitialCoords() {
       const geo = cap.Plugins.Geolocation;
       if (geo.checkPermissions && geo.requestPermissions) {
         const status = await geo.checkPermissions();
-        if (status?.location !== "granted" && status?.coarseLocation !== "granted") {
+        if (
+          status?.location !== "granted" &&
+          status?.coarseLocation !== "granted"
+        ) {
           const req = await geo.requestPermissions();
-          if (req?.location !== "granted" && req?.coarseLocation !== "granted") {
+          if (
+            req?.location !== "granted" &&
+            req?.coarseLocation !== "granted"
+          ) {
             return null;
           }
         }
@@ -264,10 +280,18 @@ async function detectInitialCoords() {
     });
 
   try {
-    return await tryPos({ enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 });
+    return await tryPos({
+      enableHighAccuracy: true,
+      timeout: 8000,
+      maximumAge: 30000,
+    });
   } catch {
     try {
-      return await tryPos({ enableHighAccuracy: false, timeout: 7000, maximumAge: 300000 });
+      return await tryPos({
+        enableHighAccuracy: false,
+        timeout: 7000,
+        maximumAge: 300000,
+      });
     } catch {
       return null;
     }
@@ -310,7 +334,6 @@ export default function App() {
     countdown: "--:--:--",
   });
 
-  // إعدادات المؤذن والإشعارات لجميع أوقات الصلاة
   const [adhanEnabled, setAdhanEnabled] = useState(
     () => safeGetStorage("salatuk_adhan_enabled", "1") === "1"
   );
@@ -501,7 +524,6 @@ export default function App() {
     []
   );
 
-  // فتح صفحة الأذان تلقائياً عند تشغيل التطبيق عبر إشعار/قفل الشاشة أو عودة الرؤية
   useEffect(() => {
     const consumeTrigger = () => {
       const incoming = readExternalAdhanTrigger();
@@ -533,7 +555,6 @@ export default function App() {
     };
   }, [playAdhanForPrayer]);
 
-  // مزامنة مواقيت الصلاة مع منبهات أندرويد الأصلية لتعمل حتى عند إغلاق التطبيق أو انطفاء الشاشة
   useEffect(() => {
     if (!timings) return;
     try {
@@ -541,9 +562,9 @@ export default function App() {
       if (!bridge || typeof bridge.syncPrayerAlarms !== "function") return;
 
       const payload = adhanEnabled
-        ? ALARM_PRAYER_KEYS.filter((key) => !mutedPrayers[key] && timings[key]).map(
-            (key) => ({ key, time: timings[key] })
-          )
+        ? ALARM_PRAYER_KEYS.filter(
+            (key) => !mutedPrayers[key] && timings[key]
+          ).map((key) => ({ key, time: timings[key] }))
         : [];
 
       bridge.syncPrayerAlarms(JSON.stringify(payload));
@@ -616,9 +637,6 @@ export default function App() {
       setLoading(true);
       setError("");
 
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 10000);
-
       try {
         const parts = cleanInput
           .split(",")
@@ -642,8 +660,7 @@ export default function App() {
         }
 
         const url = `https://api.aladhan.com/v1/timingsByCity?${params.toString()}`;
-        const response = await fetch(url, { signal: controller.signal });
-        const json = await response.json();
+        const json = await fetchJsonWithTimeout(url, 10000);
 
         if (!applyAladhanData(json, cleanInput)) {
           setError("تعذر جلب المواقيت، تأكد من اسم المدينة.");
@@ -651,7 +668,6 @@ export default function App() {
       } catch {
         setError("تحقق من اتصالك بالإنترنت.");
       } finally {
-        clearTimeout(timeoutId);
         setLoading(false);
       }
     },
@@ -665,15 +681,11 @@ export default function App() {
       setLoading(true);
       setError("");
 
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 10000);
-
       try {
         const url = `https://api.aladhan.com/v1/timings?latitude=${encodeURIComponent(
           lat
         )}&longitude=${encodeURIComponent(lng)}`;
-        const response = await fetch(url, { signal: controller.signal });
-        const json = await response.json();
+        const json = await fetchJsonWithTimeout(url, 10000);
 
         const displayLabel =
           label || `${lat.toFixed(2)}°, ${lng.toFixed(2)}°`;
@@ -684,7 +696,6 @@ export default function App() {
       } catch {
         setError("تحقق من اتصالك بالإنترنت.");
       } finally {
-        clearTimeout(timeoutId);
         setLoading(false);
       }
     },
@@ -705,21 +716,19 @@ export default function App() {
       let resolvedLabel = String(label || "").trim();
       if (!resolvedLabel) {
         try {
-          const res = await fetch(
+          const data = await fetchJsonWithTimeout(
             `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(
               lat
-            )}&lon=${encodeURIComponent(lng)}&zoom=10`
+            )}&lon=${encodeURIComponent(lng)}&zoom=10`,
+            7000
           );
-          if (res.ok) {
-            const data = await res.json();
-            resolvedLabel =
-              data?.address?.city ||
-              data?.address?.town ||
-              data?.address?.village ||
-              data?.address?.county ||
-              data?.address?.state ||
-              `${lat.toFixed(2)}°, ${lng.toFixed(2)}°`;
-          }
+          resolvedLabel =
+            data?.address?.city ||
+            data?.address?.town ||
+            data?.address?.village ||
+            data?.address?.county ||
+            data?.address?.state ||
+            `${lat.toFixed(2)}°, ${lng.toFixed(2)}°`;
         } catch {
           resolvedLabel = `${lat.toFixed(2)}°, ${lng.toFixed(2)}°`;
         }
@@ -753,6 +762,14 @@ export default function App() {
     gpsInFlightRef.current = task;
     return task;
   }, [applyUnifiedLocation]);
+
+  useEffect(() => {
+    const onLocationReady = () => {
+      refreshGlobalGps();
+    };
+    window.addEventListener("salatuk:locationReady", onLocationReady);
+    return () => window.removeEventListener("salatuk:locationReady", onLocationReady);
+  }, [refreshGlobalGps]);
 
   const handleSelectCityOrCoords = useCallback(
     (selection) => {
@@ -802,14 +819,17 @@ export default function App() {
     const syncPrayerSummary = () => {
       const info = computeNextPrayerInfo(timings);
       setNextPrayer((prev) =>
-        prev.key === info.key && prev.name === info.name && prev.time === info.time
+        prev.key === info.key &&
+        prev.name === info.name &&
+        prev.time === info.time &&
+        prev.countdown === info.countdown
           ? prev
-          : { key: info.key, name: info.name, time: info.time, countdown: info.countdown }
+          : info
       );
     };
 
     syncPrayerSummary();
-    const timer = setInterval(syncPrayerSummary, 15000);
+    const timer = setInterval(syncPrayerSummary, 1000);
     return () => clearInterval(timer);
   }, [timings]);
 
@@ -858,7 +878,7 @@ export default function App() {
           error={error}
           nextPrayerName={nextPrayer.name}
           nextPrayerCountdown={
-            <NextPrayerCountdown timings={timings} />
+            timings ? <NextPrayerCountdown timings={timings} /> : ""
           }
           onRetry={() => fetchPrayerTimes(city)}
           {...pageProps}
@@ -872,7 +892,6 @@ export default function App() {
         onClose={dismissAdhanAlert}
       />
 
-      {/* خلفية الظل الزمردي والنجوم البيضاء في كامل التطبيق */}
       <LiveBackgroundCanvas
         bgId={liveBg}
         speed={bgSpeed}
@@ -894,10 +913,6 @@ export default function App() {
             : "pb-[calc(env(safe-area-inset-bottom)+4.75rem)] gap-2"
         } flex flex-col justify-between min-h-0`}
       >
-        <div className="shrink-0">
-          <AdBanner label="إعلان علوي (Header Ad)" {...pageProps} />
-        </div>
-
         <div className="flex-1 basis-0 min-h-0 w-full flex flex-col overflow-y-auto overflow-x-hidden overscroll-contain">
           {activeTab === "home" && (
             <HomePage
@@ -941,7 +956,11 @@ export default function App() {
         </div>
 
         <div className="shrink-0">
-          <AdBanner label="إعلان سفلي (Footer Ad)" {...pageProps} />
+          <AdBanner
+            slotId="bottom-banner"
+            label="إعلان سفلي (Footer Ad)"
+            {...pageProps}
+          />
         </div>
       </main>
 

@@ -59,10 +59,78 @@ const DHIKR_SWIPE_THRESHOLD = 38;
 
 function parseTimeToMinutes(timeStr) {
   if (!timeStr) return 0;
-  const clean = timeStr.split(" ")[0];
+  const clean = timeStr.split(" ")[0].trim();
   const [h, m] = clean.split(":").map(Number);
   if (Number.isNaN(h) || Number.isNaN(m)) return 0;
   return h * 60 + m;
+}
+
+function formatHms(totalSeconds) {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  return [h, m, s].map((v) => String(v).padStart(2, "0")).join(":");
+}
+
+function computeLiveTimerState(timings, nextPrayerFallback, nowDate = new Date()) {
+  const nowSec =
+    nowDate.getHours() * 3600 + nowDate.getMinutes() * 60 + nowDate.getSeconds();
+  const daySec = 24 * 3600;
+
+  const validPrayers = ALARM_PRAYERS.map((key) => {
+    const raw = timings?.[key];
+    if (!raw || raw === "--:--") return null;
+    const mins = parseTimeToMinutes(raw);
+    return { key, time: raw.split(" ")[0].trim(), sec: mins * 60 };
+  }).filter(Boolean);
+
+  if (validPrayers.length > 0) {
+    let targetIdx = validPrayers.findIndex((p) => p.sec > nowSec);
+    let targetSec = 0;
+    let prevSec = 0;
+
+    if (targetIdx === -1) {
+      // After last daily prayer (e.g., Isha) -> next is Fajr tomorrow
+      const fajr = validPrayers.find((p) => p.key === "Fajr") || validPrayers[0];
+      const lastPrayer = validPrayers[validPrayers.length - 1];
+      targetIdx = validPrayers.findIndex((p) => p.key === fajr.key);
+      prevSec = lastPrayer.sec;
+      targetSec = fajr.sec + daySec;
+    } else if (targetIdx === 0) {
+      // Before first prayer of the day (Fajr) -> previous was last prayer yesterday
+      const lastPrayer = validPrayers[validPrayers.length - 1];
+      prevSec = lastPrayer.sec - daySec;
+      targetSec = validPrayers[0].sec;
+    } else {
+      prevSec = validPrayers[targetIdx - 1].sec;
+      targetSec = validPrayers[targetIdx].sec;
+    }
+
+    const activePrayer = validPrayers[targetIdx];
+    const remainingSec = Math.max(0, targetSec - nowSec);
+    const spanSec = Math.max(1, targetSec - prevSec);
+    const passedSec = Math.max(0, Math.min(spanSec, nowSec - prevSec));
+    const pct = Math.min(100, Math.round((passedSec / spanSec) * 100));
+
+    return {
+      key: activePrayer.key,
+      name: PRAYER_NAMES[activePrayer.key] || activePrayer.key,
+      time: activePrayer.time,
+      countdown: formatHms(remainingSec),
+      remainingSec,
+      progressPercent: pct,
+    };
+  }
+
+  return {
+    key: nextPrayerFallback?.key || "",
+    name: nextPrayerFallback?.name || "...",
+    time: nextPrayerFallback?.time || "",
+    countdown: nextPrayerFallback?.countdown || "--:--:--",
+    remainingSec: null,
+    progressPercent: 0,
+  };
 }
 
 function loadAlertPrefs() {
@@ -381,8 +449,9 @@ export default function PrayerTimesPage({
   );
 
   const [locating, setLocating] = useState(false);
-  const [progressPercent, setProgressPercent] = useState(0);
-  const [elapsedLabel, setElapsedLabel] = useState("0% مضى من الفترة");
+  const [liveTimer, setLiveTimer] = useState(() =>
+    computeLiveTimerState(timings, nextPrayer, new Date())
+  );
   const [dhikrIndex, setDhikrIndex] = useState(0);
 
   const stageRef = useRef(null);
@@ -545,11 +614,11 @@ export default function PrayerTimesPage({
 
   useEffect(() => {
     const openAdhanOverlay = (rawKey, rawTime) => {
-      const key = rawKey || nextPrayer?.key || "Maghrib";
+      const key = rawKey || liveTimer.key || nextPrayer?.key || "Maghrib";
       setAdhanScreenData({
         key,
         name: PRAYER_NAMES[key] || key,
-        time: rawTime || timings?.[key] || nextPrayer?.time || "",
+        time: rawTime || timings?.[key] || liveTimer.time || nextPrayer?.time || "",
       });
       setPlayingAdhan(true);
     };
@@ -572,7 +641,7 @@ export default function PrayerTimesPage({
     }
 
     return () => window.removeEventListener("salatuk:openAdhan", onOpenAdhanEvent);
-  }, [nextPrayer, timings]);
+  }, [liveTimer.key, liveTimer.time, nextPrayer, timings]);
 
   const triggerPrayerNotificationAndAdhan = useCallback(
     async (prayerKey, prayerTime = "") => {
@@ -639,45 +708,37 @@ export default function PrayerTimesPage({
     }));
   }, []);
 
+  // Live 1-second timer tick for countdown, period progress, adhan alert, and native notification
   useEffect(() => {
-    if (!timings || !nextPrayer?.key) return;
+    const tick = () => {
+      const now = new Date();
+      const computed = computeLiveTimerState(timings, nextPrayer, now);
+      setLiveTimer(computed);
 
-    const now = new Date();
-    const nowMin =
-      now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+      if (computed.key) {
+        try {
+          window?.SalatukNative?.updateSalatCountdown?.(
+            computed.name,
+            computed.countdown
+          );
+        } catch {
+          // تجاهل إذا لم يتوفر الجسر الأصلي
+        }
 
-    const nextIdx = ALARM_PRAYERS.indexOf(nextPrayer.key);
+        const alertSignature = `${now.toDateString()}_${computed.key}`;
+        if (
+          computed.remainingSec === 0 &&
+          lastAlertedRef.current !== alertSignature
+        ) {
+          lastAlertedRef.current = alertSignature;
+          triggerPrayerNotificationAndAdhan(computed.key, computed.time);
+        }
+      }
+    };
 
-    let prevMin = 0;
-    let targetMin = 0;
-
-    if (nextIdx > 0) {
-      prevMin = parseTimeToMinutes(timings[ALARM_PRAYERS[nextIdx - 1]]);
-      targetMin = parseTimeToMinutes(timings[nextPrayer.key]);
-    } else {
-      prevMin = parseTimeToMinutes(timings.Isha);
-      targetMin = parseTimeToMinutes(timings.Fajr) + 24 * 60;
-    }
-
-    const fajrMin = parseTimeToMinutes(timings.Fajr);
-    const adjustedNow =
-      nextIdx === 0 && nowMin < fajrMin ? nowMin + 24 * 60 : nowMin;
-
-    const span = Math.max(1, targetMin - prevMin);
-    const passed = Math.max(0, Math.min(span, adjustedNow - prevMin));
-    const pct = Math.min(100, Math.round((passed / span) * 100));
-
-    setProgressPercent(pct);
-    setElapsedLabel(`${pct}% مضى من الفترة`);
-
-    const alertSignature = `${now.toDateString()}_${nextPrayer.key}`;
-    if (
-      nextPrayer.countdown === "00:00:00" &&
-      lastAlertedRef.current !== alertSignature
-    ) {
-      lastAlertedRef.current = alertSignature;
-      triggerPrayerNotificationAndAdhan(nextPrayer.key, nextPrayer.time);
-    }
+    tick();
+    const intervalId = setInterval(tick, 1000);
+    return () => clearInterval(intervalId);
   }, [timings, nextPrayer, triggerPrayerNotificationAndAdhan]);
 
   const switchPart = useCallback(
@@ -941,6 +1002,8 @@ export default function PrayerTimesPage({
   const compactMode = Boolean(
     isCompact || screen?.isCompact || stageHeight < 480
   );
+  const progressPercent = liveTimer.progressPercent;
+  const elapsedLabel = `${progressPercent}% مضى من الفترة`;
 
   return (
     <div
@@ -1114,8 +1177,8 @@ export default function PrayerTimesPage({
                       playingAdhan
                         ? stopAdhan()
                         : triggerPrayerNotificationAndAdhan(
-                            nextPrayer?.key || "Maghrib",
-                            nextPrayer?.time || ""
+                            liveTimer.key || nextPrayer?.key || "Maghrib",
+                            liveTimer.time || nextPrayer?.time || ""
                           )
                     }
                     className={`px-2 py-0.5 rounded-full font-bold border ${
@@ -1166,9 +1229,9 @@ export default function PrayerTimesPage({
                 <span className="truncate">
                   الصلاة القادمة{city ? ` • ${city}` : ""}
                 </span>
-                {nextPrayer?.time && (
+                {liveTimer.time && (
                   <span className="text-emerald-300/85 shrink-0">
-                    ({nextPrayer.time})
+                    ({liveTimer.time})
                   </span>
                 )}
               </div>
@@ -1178,7 +1241,7 @@ export default function PrayerTimesPage({
                   compactMode ? "text-xl" : "text-2xl"
                 } font-black text-white leading-tight mb-1.5`}
               >
-                {nextPrayer?.name || "..."}
+                {liveTimer.name || "..."}
               </h2>
 
               <div className="inline-block bg-black/40 border border-white/10 px-4 py-1.5 rounded-xl mb-2">
@@ -1188,7 +1251,7 @@ export default function PrayerTimesPage({
                     compactMode ? "text-2xl" : "text-3xl"
                   } font-mono font-bold tracking-wider text-white`}
                 >
-                  {nextPrayer?.countdown || "--:--:--"}
+                  {liveTimer.countdown || "--:--:--"}
                 </span>
               </div>
 
@@ -1311,7 +1374,7 @@ export default function PrayerTimesPage({
             loading={loading}
             error={error}
             timings={timings}
-            nextPrayerKey={nextPrayer?.key}
+            nextPrayerKey={liveTimer.key || nextPrayer?.key}
             mutedPrayers={mutedPrayers}
             onUseGps={handleUseGps}
             onToggleMute={togglePrayerMute}
