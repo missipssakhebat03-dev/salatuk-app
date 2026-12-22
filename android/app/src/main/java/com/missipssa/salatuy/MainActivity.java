@@ -25,6 +25,7 @@ import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.widget.FrameLayout;
 import androidx.activity.EdgeToEdge;
+import androidx.annotation.NonNull;
 import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
@@ -33,23 +34,24 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
-import com.unity3d.ads.IUnityAdsInitializationListener;
-import com.unity3d.ads.UnityAds;
-import com.unity3d.services.banners.BannerErrorInfo;
-import com.unity3d.services.banners.BannerView;
-import com.unity3d.services.banners.UnityBannerSize;
+import com.google.android.gms.ads.AdListener;
+import com.google.android.gms.ads.AdRequest;
+import com.google.android.gms.ads.AdSize;
+import com.google.android.gms.ads.AdView;
+import com.google.android.gms.ads.LoadAdError;
+import com.google.android.gms.ads.MobileAds;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-public class MainActivity extends BridgeActivity implements IUnityAdsInitializationListener {
+public class MainActivity extends BridgeActivity {
 
-    private static final String TAG = "SalatukUnityAds";
-    private static final String UNITY_GAME_ID = "800544402";
-    private static final String BANNER_PLACEMENT = "BP_Banner_Android";
-    private static final boolean TEST_MODE = true; // Set false only when publishing live
+    private static final String TAG = "SalatukAdMob";
+    // Your AdMob App ID: ca-app-pub-4996325273016793~9019111325 (also put in AndroidManifest.xml)
+    // Official Google AdMob Android Banner test ad unit ID below; replace with your real Banner Ad Unit ID (".../") for release
+    private static final String ADMOB_BANNER_AD_UNIT_ID = "ca-app-pub-3940256099942544/6300978111";
 
     private static final String ALARM_PREFS = "salatuk_alarm_prefs";
     private static final String KEY_ALARMS_JSON = "alarms_json";
@@ -61,7 +63,7 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
     private static final String COUNTDOWN_CHANNEL_ID = "salatuk_countdown_channel";
     private static final int COUNTDOWN_NOTIFICATION_ID = 4049;
 
-    private BannerView bottomBanner;
+    private AdView bottomBanner;
     private String pendingPrayer = null;
     private String pendingTime = null;
     private boolean hasSlotBounds = false;
@@ -80,7 +82,10 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
         requestNotificationAndLocationPermissionsOnEntry();
 
         attachNativeBridge();
-        UnityAds.initialize(this, UNITY_GAME_ID, TEST_MODE, this);
+        MobileAds.initialize(this, initializationStatus -> {
+            Log.d(TAG, "AdMob initialized");
+            runOnUiThread(this::loadBottomBanner);
+        });
         captureAdhanIntent(getIntent());
         scheduleBridgeAttachment();
     }
@@ -96,9 +101,20 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
     @Override
     public void onResume() {
         super.onResume();
+        if (bottomBanner != null) {
+            bottomBanner.resume();
+        }
         attachNativeBridge();
         flushPendingAdhanToWebView();
         applyBannerLayout();
+    }
+
+    @Override
+    public void onPause() {
+        if (bottomBanner != null) {
+            bottomBanner.pause();
+        }
+        super.onPause();
     }
 
     @Override
@@ -493,17 +509,6 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
         }
     }
 
-    @Override
-    public void onInitializationComplete() {
-        Log.d(TAG, "UnityAds initialized successfully");
-        runOnUiThread(this::loadBottomBanner);
-    }
-
-    @Override
-    public void onInitializationFailed(UnityAds.UnityAdsInitializationError error, String message) {
-        Log.e(TAG, "UnityAds init failed: " + error + " | " + message);
-    }
-
     private void applyBannerLayout() {
         if (bottomBanner == null || isFinishing() || isDestroyed()) {
             return;
@@ -550,33 +555,30 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
             return;
         }
 
-        bottomBanner = new BannerView(this, BANNER_PLACEMENT, new UnityBannerSize(320, 50));
-        bottomBanner.setListener(new BannerView.IListener() {
+        bottomBanner = new AdView(this);
+        bottomBanner.setAdUnitId(ADMOB_BANNER_AD_UNIT_ID);
+        bottomBanner.setAdSize(AdSize.BANNER);
+        bottomBanner.setAdListener(new AdListener() {
             @Override
-            public void onBannerLoaded(BannerView bannerAdView) {
-                Log.d(TAG, "Banner loaded: " + bannerAdView.getPlacementId());
-                bannerAdView.post(MainActivity.this::applyBannerLayout);
+            public void onAdLoaded() {
+                Log.d(TAG, "Banner ad loaded");
+                bottomBanner.post(MainActivity.this::applyBannerLayout);
             }
 
             @Override
-            public void onBannerShown(BannerView bannerAdView) {
-                Log.d(TAG, "Banner shown: " + bannerAdView.getPlacementId());
-                bannerAdView.post(MainActivity.this::applyBannerLayout);
+            public void onAdImpression() {
+                Log.d(TAG, "Banner ad impression recorded");
+                bottomBanner.post(MainActivity.this::applyBannerLayout);
             }
 
             @Override
-            public void onBannerClick(BannerView bannerAdView) {
+            public void onAdClicked() {
                 // Banner clicked
             }
 
             @Override
-            public void onBannerFailedToLoad(BannerView bannerAdView, BannerErrorInfo errorInfo) {
-                Log.e(TAG, "Banner failed to load: " + errorInfo.errorCode + " | " + errorInfo.errorMessage);
-            }
-
-            @Override
-            public void onBannerLeftApplication(BannerView bannerAdView) {
-                // User opened external ad destination
+            public void onAdFailedToLoad(@NonNull LoadAdError loadAdError) {
+                Log.e(TAG, "Banner failed to load: " + loadAdError.getCode() + " | " + loadAdError.getMessage());
             }
         });
 
@@ -597,7 +599,8 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
         });
         ViewCompat.requestApplyInsets(bottomBanner);
 
-        bottomBanner.load();
+        AdRequest adRequest = new AdRequest.Builder().build();
+        bottomBanner.loadAd(adRequest);
     }
 
     private int dpToPx(int dp) {
@@ -608,7 +611,6 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
     @Override
     public void onDestroy() {
         if (bottomBanner != null) {
-            bottomBanner.setListener(null);
             bottomBanner.destroy();
             bottomBanner = null;
         }
