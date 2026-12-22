@@ -16,6 +16,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '24'
+          cache: 'npm'
 
       - name: Install dependencies and build web bundle
         run: |
@@ -29,6 +30,9 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
@@ -38,7 +42,14 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          for attempt in 1 2 3; do
+            if ./gradlew assembleDebug --no-daemon --max-workers=2; then
+              exit 0
+            fi
+            echo "Gradle build attempt $attempt failed (likely 429 rate limit). Retrying..."
+            sleep $((attempt * 15))
+          done
+          exit 1
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
