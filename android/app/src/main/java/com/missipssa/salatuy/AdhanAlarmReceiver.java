@@ -10,17 +10,16 @@ public class AdhanAlarmReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (context == null) return;
+        if (context == null || intent == null) return;
 
         Context appContext = context.getApplicationContext();
-        String prayerKey = intent != null ? intent.getStringExtra("adhan") : null;
-        String prayerTime = intent != null ? intent.getStringExtra("time") : null;
+        String prayerKey = intent.getStringExtra("adhan");
+        String prayerTime = intent.getStringExtra("time");
 
         if (prayerKey == null || prayerKey.trim().isEmpty()) {
-            prayerKey = "Prayer";
-        } else {
-            prayerKey = prayerKey.trim();
+            return;
         }
+        prayerKey = prayerKey.trim();
         String cleanTime = prayerTime != null ? prayerTime.trim() : "";
 
         PowerManager pm = (PowerManager) appContext.getSystemService(Context.POWER_SERVICE);

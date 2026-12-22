@@ -65,6 +65,7 @@ public class MainActivity extends BridgeActivity {
     private static final String BRIDGE_TAG = "SalatukNativeBridgeAttached";
     private static final int FALLBACK_BOTTOM_OFFSET_DP = 88;
     private static final int BANNER_NUDGE_UP_DP = 20; // move banner higher above navbar
+    private static final int MAX_ALARM_SLOTS = 12;
 
     private static final int REQ_STARTUP_PERMISSIONS = 3001;
     private static final String COUNTDOWN_CHANNEL_ID = "salatuk_countdown_channel";
@@ -457,8 +458,6 @@ public class MainActivity extends BridgeActivity {
 
         final String prayerVal = pendingPrayer;
         final String timeVal = pendingTime != null ? pendingTime : "";
-        pendingPrayer = null;
-        pendingTime = null;
 
         WebView webView = getBridge().getWebView();
         String jsEscapedPrayer = JSONObject.quote(prayerVal);
@@ -476,7 +475,11 @@ public class MainActivity extends BridgeActivity {
                 + "} catch (e) {}"
                 + "})();";
 
-        webView.post(() -> webView.evaluateJavascript(script, null));
+        webView.post(() -> {
+            webView.evaluateJavascript(script, null);
+            pendingPrayer = null;
+            pendingTime = null;
+        });
     }
 
     private void stopNativeAdhanService() {
@@ -532,6 +535,22 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private static void cancelPrayerAlarmSlots(Context context, AlarmManager alarmManager, String key) {
+        int base = prayerBaseRequestCode(key);
+        int flags = PendingIntent.FLAG_NO_CREATE;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        for (int i = 0; i < MAX_ALARM_SLOTS; i++) {
+            Intent intent = new Intent(context, AdhanAlarmReceiver.class);
+            PendingIntent existing = PendingIntent.getBroadcast(context, base + i, intent, flags);
+            if (existing != null) {
+                alarmManager.cancel(existing);
+                existing.cancel();
+            }
+        }
+    }
+
     public static void persistAlarmsJson(Context context, String jsonPayload) {
         if (context == null || jsonPayload == null) return;
         SharedPreferences prefs = context.getSharedPreferences(ALARM_PREFS, Context.MODE_PRIVATE);
@@ -552,13 +571,17 @@ public class MainActivity extends BridgeActivity {
         AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         if (alarmManager == null) return;
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
-            return;
-        }
+        boolean canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+                || alarmManager.canScheduleExactAlarms();
 
         try {
             JSONArray items = new JSONArray(jsonPayload);
             long nowMs = System.currentTimeMillis();
+
+            String[] trackedKeys = new String[] {"Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"};
+            for (String k : trackedKeys) {
+                cancelPrayerAlarmSlots(context, alarmManager, k);
+            }
 
             for (int i = 0; i < items.length(); i++) {
                 JSONObject item = items.optJSONObject(i);
@@ -604,14 +627,20 @@ public class MainActivity extends BridgeActivity {
                 );
 
                 try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    if (canExact && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         alarmManager.setExactAndAllowWhileIdle(
                                 AlarmManager.RTC_WAKEUP,
                                 cal.getTimeInMillis(),
                                 pendingIntent
                         );
-                    } else {
+                    } else if (canExact) {
                         alarmManager.setExact(
+                                AlarmManager.RTC_WAKEUP,
+                                cal.getTimeInMillis(),
+                                pendingIntent
+                        );
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        alarmManager.setAndAllowWhileIdle(
                                 AlarmManager.RTC_WAKEUP,
                                 cal.getTimeInMillis(),
                                 pendingIntent
@@ -693,7 +722,7 @@ public class MainActivity extends BridgeActivity {
             );
         }
 
-        if (hasSlotBounds && getBridge() != null && getBridge().getWebView() != null) {
+        if (hasSlotBounds && getBridge() != null && getBridge().getWebView() != null && !bannerHiddenByOverlay) {
             WebView webView = getBridge().getWebView();
             float density = getResources().getDisplayMetrics().density;
 
