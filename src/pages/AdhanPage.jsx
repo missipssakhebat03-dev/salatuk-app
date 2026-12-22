@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export default function AdhanPage({
   alert,
@@ -6,9 +6,39 @@ export default function AdhanPage({
   onStopAdhan,
   onClose,
 }) {
-  const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
+  const [dragY, setDragY] = useState(0);
   const [dragging, setDragging] = useState(false);
-  const startRef = useRef({ x: 0, y: 0, active: false });
+  const startRef = useRef({ y: 0, active: false });
+  const rafRef = useRef(null);
+  const latestYRef = useRef(0);
+
+  // Hide native Unity banner while AdhanPage is active and restore on unmount
+  useEffect(() => {
+    const bridge = window?.SalatukNative;
+    try {
+      if (bridge && typeof bridge.setBannerVisible === "function") {
+        bridge.setBannerVisible(false);
+      } else if (bridge && typeof bridge.setBannerSlotBounds === "function") {
+        bridge.setBannerSlotBounds(-9999, 0, 0);
+      }
+    } catch {
+      // Ignore if native bridge method isn't present
+    }
+
+    return () => {
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+      }
+      const b = window?.SalatukNative;
+      try {
+        if (b && typeof b.setBannerVisible === "function") {
+          b.setBannerVisible(true);
+        }
+      } catch {
+        // Ignore if native bridge method isn't present
+      }
+    };
+  }, []);
 
   if (!alert && !isPlaying) return null;
 
@@ -16,43 +46,60 @@ export default function AdhanPage({
   const timeLabel = alert?.time || "";
   const cityLabel = alert?.city || "";
 
+  const commitDragOffset = () => {
+    rafRef.current = null;
+    setDragY(latestYRef.current);
+  };
+
   const handlePointerDown = (e) => {
     startRef.current = {
-      x: e.clientX,
       y: e.clientY,
       active: true,
     };
+    latestYRef.current = 0;
     setDragging(true);
   };
 
   const handlePointerMove = (e) => {
     if (!startRef.current.active) return;
-    const dx = e.clientX - startRef.current.x;
     const dy = e.clientY - startRef.current.y;
-    setDragOffset({ x: dx * 0.7, y: dy * 0.7 });
+    latestYRef.current = dy * 0.72;
+    if (!rafRef.current) {
+      rafRef.current = requestAnimationFrame(commitDragOffset);
+    }
+  };
+
+  const resetGesture = () => {
+    startRef.current.active = false;
+    latestYRef.current = 0;
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    setDragging(false);
+    setDragY(0);
   };
 
   const handlePointerUp = (e) => {
     if (!startRef.current.active) return;
-    const dx = e.clientX - startRef.current.x;
     const dy = e.clientY - startRef.current.y;
-    startRef.current.active = false;
-    setDragging(false);
+    resetGesture();
 
-    const distance = Math.hypot(dx, dy);
-    if (distance > 90) {
-      setDragOffset({ x: 0, y: 0 });
+    // Swipe UP -> close page only
+    if (dy < -95) {
       onClose?.();
       return;
     }
 
-    setDragOffset({ x: 0, y: 0 });
+    // Swipe DOWN -> stop adhan and close page
+    if (dy > 95) {
+      onStopAdhan?.();
+      onClose?.();
+    }
   };
 
-  const handleDismiss = () => {
-    onStopAdhan?.();
-    onClose?.();
-  };
+  const swipeUpActive = dragY < -36;
+  const swipeDownActive = dragY > 36;
 
   return (
     <div
@@ -60,45 +107,56 @@ export default function AdhanPage({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onPointerCancel={() => {
-        startRef.current.active = false;
-        setDragging(false);
-        setDragOffset({ x: 0, y: 0 });
-      }}
+      onPointerCancel={resetGesture}
       style={{
-        transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
-        transition: dragging ? "none" : "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)",
+        transform: `translate3d(0, ${dragY}px, 0)`,
+        transition: dragging
+          ? "none"
+          : "transform 260ms cubic-bezier(0.22, 1, 0.36, 1)",
       }}
-      className="fixed inset-0 z-50 flex flex-col justify-between bg-gradient-to-b from-emerald-950 via-slate-950 to-black text-white px-6 py-10 select-none touch-none"
+      className="fixed inset-0 z-50 flex flex-col justify-between bg-gradient-to-b from-emerald-950 via-slate-950 to-black text-white px-6 py-9 select-none touch-none"
     >
-      {/* مؤشر السحب للإغلاق */}
-      <div className="flex flex-col items-center gap-2 text-emerald-200/80">
-        <div className="w-12 h-1.5 rounded-full bg-white/25" />
-        <p className="text-xs font-semibold">اسحب في أي اتجاه لإغلاق الصفحة</p>
+      {/* مؤشر السحب للأعلى لإغلاق الصفحة */}
+      <div
+        className={`flex flex-col items-center gap-2 transition-opacity ${
+          swipeUpActive ? "text-emerald-300 opacity-100" : "text-emerald-200/75 opacity-85"
+        }`}
+      >
+        <div className="w-12 h-1.5 rounded-full bg-white/30" />
+        <p className="text-xs font-semibold">
+          ↑ اسحب للأعلى لإغلاق الصفحة
+        </p>
       </div>
 
       {/* محتوى الأذان */}
       <div className="my-auto flex flex-col items-center text-center gap-4">
-        <div className="w-20 h-20 rounded-full bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center shadow-2xl shadow-emerald-900/50">
-          <span className="text-3xl">🕌</span>
+        <div className="relative flex items-center justify-center">
+          {isPlaying && (
+            <span className="absolute inset-0 rounded-full bg-emerald-400/20 animate-ping" />
+          )}
+          <div className="relative w-24 h-24 rounded-full bg-gradient-to-br from-emerald-500/25 to-teal-900/30 border border-emerald-400/45 flex items-center justify-center shadow-2xl shadow-emerald-950/80">
+            <span className="text-4xl">🕌</span>
+          </div>
         </div>
 
-        <p className="text-xs uppercase tracking-wider text-emerald-300/90 font-bold">
-          Salatuk • تنبيه الأذان
-        </p>
+        <span className="px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/25 text-[11px] font-bold tracking-wide text-emerald-300">
+          {isPlaying ? "جاري تشغيل الأذان • Salatuk" : "Salatuk • تنبيه الأذان"}
+        </span>
 
-        <h1 className="text-3xl sm:text-4xl font-black text-white">
+        <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-white">
           {title}
         </h1>
 
         {timeLabel && (
-          <p dir="ltr" className="font-mono text-xl text-emerald-300 font-bold">
-            {timeLabel}
-          </p>
+          <div className="px-4 py-1.5 rounded-2xl bg-white/[0.06] border border-white/10">
+            <p dir="ltr" className="font-mono text-2xl text-emerald-300 font-bold">
+              {timeLabel}
+            </p>
+          </div>
         )}
 
         {cityLabel && (
-          <p className="text-sm text-slate-300">
+          <p className="text-sm font-medium text-slate-300">
             {cityLabel}
           </p>
         )}
@@ -108,25 +166,16 @@ export default function AdhanPage({
         </p>
       </div>
 
-      {/* أزرار التحكم */}
-      <div className="flex flex-col gap-2.5 max-w-sm w-full mx-auto">
-        {isPlaying && (
-          <button
-            type="button"
-            onClick={handleDismiss}
-            className="w-full py-3 rounded-2xl bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/45 text-rose-200 font-bold text-sm transition"
-          >
-            إيقاف الأذان وإغلاق
-          </button>
-        )}
-
-        <button
-          type="button"
-          onClick={() => onClose?.()}
-          className="w-full py-3 rounded-2xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-slate-100 font-semibold text-sm transition"
-        >
-          إغلاق الصفحة
-        </button>
+      {/* مؤشر السحب للأسفل لإيقاف الأذان وإغلاق الصفحة */}
+      <div
+        className={`flex flex-col items-center gap-2 transition-opacity ${
+          swipeDownActive ? "text-rose-300 opacity-100" : "text-rose-200/75 opacity-85"
+        }`}
+      >
+        <p className="text-xs font-semibold">
+          ↓ اسحب للأسفل لإيقاف الأذان وإغلاق الصفحة
+        </p>
+        <div className="w-12 h-1.5 rounded-full bg-white/30" />
       </div>
     </div>
   );
