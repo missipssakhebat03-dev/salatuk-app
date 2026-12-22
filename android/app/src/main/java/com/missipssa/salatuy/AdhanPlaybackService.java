@@ -62,7 +62,7 @@ public class AdhanPlaybackService extends Service {
         try {
             int fgType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                     ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                    : ServiceCompat.FOREGROUND_SERVICE_TYPE_NONE;
+                    : 0;
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType);
         } catch (Exception e) {
             stopAdhanAndService();
