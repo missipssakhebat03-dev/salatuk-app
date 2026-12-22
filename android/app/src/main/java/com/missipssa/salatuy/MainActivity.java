@@ -40,13 +40,15 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
     private static final String ALARM_PREFS = "salatuk_alarm_prefs";
     private static final String KEY_ALARMS_JSON = "alarms_json";
     private static final String BRIDGE_TAG = "SalatukNativeBridgeAttached";
-
-    // Adjust this dp value up/down to match the exact vertical slot of your footer ad area
-    private static final int BANNER_BOTTOM_OFFSET_DP = 118;
+    private static final int FALLBACK_BOTTOM_OFFSET_DP = 68;
 
     private BannerView bottomBanner;
     private String pendingPrayer = null;
     private String pendingTime = null;
+    private boolean hasSlotBounds = false;
+    private double lastSlotTopCss = 0.0;
+    private double lastSlotHeightCss = 0.0;
+    private int cachedNavBottomInset = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -64,6 +66,7 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
         super.onStart();
         scheduleBridgeAttachment();
         flushPendingAdhanToWebView();
+        applyBannerLayout();
     }
 
     @Override
@@ -300,6 +303,17 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
         public void vibrate(int milliseconds) {
             runOnUiThread(() -> triggerNativeVibration(milliseconds));
         }
+
+        @JavascriptInterface
+        public void setBannerSlotBounds(double topCss, double heightCss, double widthCss) {
+            if (heightCss <= 0 || widthCss <= 0) return;
+            runOnUiThread(() -> {
+                hasSlotBounds = true;
+                lastSlotTopCss = topCss;
+                lastSlotHeightCss = heightCss;
+                applyBannerLayout();
+            });
+        }
     }
 
     @Override
@@ -312,6 +326,45 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
         // Keep app running normally if ad SDK initialization fails
     }
 
+    private void applyBannerLayout() {
+        if (bottomBanner == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) bottomBanner.getLayoutParams();
+        if (lp == null) {
+            lp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+        }
+
+        if (hasSlotBounds && getBridge() != null && getBridge().getWebView() != null) {
+            WebView webView = getBridge().getWebView();
+            float density = getResources().getDisplayMetrics().density;
+            float scale = webView.getScale() > 0 ? webView.getScale() : density;
+
+            int[] webLoc = new int[2];
+            webView.getLocationOnScreen(webLoc);
+
+            int slotTopPx = webLoc[1] + Math.round((float) (lastSlotTopCss * scale));
+            int slotHeightPx = Math.max(dpToPx(44), Math.round((float) (lastSlotHeightCss * scale)));
+            int bannerHeightPx = bottomBanner.getHeight() > 0 ? bottomBanner.getHeight() : dpToPx(50);
+
+            int centeredTopPx = slotTopPx + Math.max(0, (slotHeightPx - bannerHeightPx) / 2);
+            lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            lp.topMargin = Math.max(0, centeredTopPx);
+            lp.bottomMargin = 0;
+        } else {
+            lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            lp.topMargin = 0;
+            lp.bottomMargin = dpToPx(FALLBACK_BOTTOM_OFFSET_DP) + cachedNavBottomInset;
+        }
+
+        bottomBanner.setLayoutParams(lp);
+        bottomBanner.requestLayout();
+    }
+
     private void loadBottomBanner() {
         if (bottomBanner != null || isFinishing() || isDestroyed()) {
             return;
@@ -321,12 +374,12 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
         bottomBanner.setListener(new BannerView.IListener() {
             @Override
             public void onBannerLoaded(BannerView bannerAdView) {
-                // Banner loaded
+                bannerAdView.post(MainActivity.this::applyBannerLayout);
             }
 
             @Override
             public void onBannerShown(BannerView bannerAdView) {
-                // Banner visible
+                bannerAdView.post(MainActivity.this::applyBannerLayout);
             }
 
             @Override
@@ -345,24 +398,19 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
             }
         });
 
-        int baseBottomMargin = dpToPx(BANNER_BOTTOM_OFFSET_DP);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
         );
-        params.bottomMargin = baseBottomMargin;
+        params.bottomMargin = dpToPx(FALLBACK_BOTTOM_OFFSET_DP);
 
         addContentView(bottomBanner, params);
 
         ViewCompat.setOnApplyWindowInsetsListener(bottomBanner, (v, insets) -> {
             Insets navInsets = insets.getInsets(WindowInsetsCompat.Type.navigationBars());
-            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
-            lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-            lp.bottomMargin = baseBottomMargin + navInsets.bottom;
-            lp.leftMargin = navInsets.left;
-            lp.rightMargin = navInsets.right;
-            v.setLayoutParams(lp);
+            cachedNavBottomInset = navInsets.bottom;
+            applyBannerLayout();
             return insets;
         });
         ViewCompat.requestApplyInsets(bottomBanner);
