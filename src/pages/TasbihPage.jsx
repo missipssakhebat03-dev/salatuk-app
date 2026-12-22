@@ -12,7 +12,7 @@ const PHRASES = [
 
 const TARGET_OPTIONS = [33, 100, 1000, 0]; // 0 = مفتوح
 const BEAD_SPACING = 62;
-const SWIPE_THRESHOLD = 36; // مسافة السحب المطلوبة لتحريك حبة واحدة
+const SWIPE_THRESHOLD = 36;
 
 function loadSavedState() {
   try {
@@ -42,6 +42,7 @@ export default function TasbihPage() {
 
   const dragStartClientXRef = useRef(null);
   const dragStartTrackXRef = useRef(0);
+  const isDraggingRef = useRef(false);
   const swipedOneThisGestureRef = useRef(false);
   const movedDuringDragRef = useRef(false);
   const countRef = useRef(count);
@@ -88,7 +89,10 @@ export default function TasbihPage() {
         // الانتقال لاهتزاز المتصفح عند عدم توفر الجسر الأصلي
       }
 
-      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      if (
+        typeof navigator !== "undefined" &&
+        typeof navigator.vibrate === "function"
+      ) {
         try {
           navigator.vibrate(0);
           navigator.vibrate(isGoalReached ? [50, 60, 50] : durationMs);
@@ -100,7 +104,6 @@ export default function TasbihPage() {
     [vibrateEnabled]
   );
 
-  // تسجيل حبة واحدة فقط وتحريك السلسلة بمقدار حبة واحدة
   const handleStepOnce = useCallback(() => {
     setConfirmReset(false);
     setTotalCount((prev) => prev + 1);
@@ -109,7 +112,9 @@ export default function TasbihPage() {
       const next = prev + 1;
       const reachedGoal = target > 0 && next % target === 0;
       triggerHaptic(reachedGoal);
-      setTrackX(-next * BEAD_SPACING);
+      const nextTrack = -next * BEAD_SPACING;
+      setTrackX(nextTrack);
+      dragStartTrackXRef.current = nextTrack;
       return next;
     });
   }, [target, triggerHaptic]);
@@ -120,6 +125,7 @@ export default function TasbihPage() {
     setTarget(item.target);
     setCount(0);
     setTrackX(0);
+    dragStartTrackXRef.current = 0;
   };
 
   const handleSelectTarget = (newTarget) => {
@@ -134,6 +140,7 @@ export default function TasbihPage() {
     }
     setCount(0);
     setTrackX(0);
+    dragStartTrackXRef.current = 0;
     setConfirmReset(false);
   };
 
@@ -142,35 +149,38 @@ export default function TasbihPage() {
     dragStartTrackXRef.current = trackXRef.current;
     swipedOneThisGestureRef.current = false;
     movedDuringDragRef.current = false;
+    isDraggingRef.current = true;
     setIsDragging(true);
     e.currentTarget.setPointerCapture?.(e.pointerId);
   };
 
   const handlePointerMove = (e) => {
-    if (!isDragging || dragStartClientXRef.current === null) return;
+    if (!isDraggingRef.current || dragStartClientXRef.current === null) return;
     const deltaX = e.clientX - dragStartClientXRef.current;
 
     if (Math.abs(deltaX) > 6) {
       movedDuringDragRef.current = true;
     }
 
-    // السماح بحركة بصرية محدودة في السحبة الحالية حتى لا ينزلق لعدة حبات
-    const limitedDelta = Math.max(-BEAD_SPACING, Math.min(BEAD_SPACING, deltaX));
-    setTrackX(dragStartTrackXRef.current + limitedDelta * 0.75);
-
-    // تسجيل حبة واحدة فقط مهما طالت السحبة الحالية
     if (!swipedOneThisGestureRef.current && Math.abs(deltaX) >= SWIPE_THRESHOLD) {
       swipedOneThisGestureRef.current = true;
+      dragStartClientXRef.current = e.clientX;
       handleStepOnce();
+      return;
     }
+
+    const limitedDelta = Math.max(
+      -BEAD_SPACING * 0.7,
+      Math.min(BEAD_SPACING * 0.7, deltaX)
+    );
+    setTrackX(dragStartTrackXRef.current + limitedDelta * 0.65);
   };
 
   const finishDrag = () => {
-    if (!isDragging) return;
+    if (!isDraggingRef.current) return;
     dragStartClientXRef.current = null;
+    isDraggingRef.current = false;
     setIsDragging(false);
-
-    // إعادة السلسلة للاستقرار بدقة على موضع الحبة الحالية
     setTrackX(-countRef.current * BEAD_SPACING);
   };
 
@@ -198,14 +208,14 @@ export default function TasbihPage() {
 
   const centerIndex = Math.round(-trackX / BEAD_SPACING);
   const beadIndices = [];
-  for (let i = centerIndex - 4; i <= centerIndex + 4; i++) {
+  for (let i = centerIndex - 3; i <= centerIndex + 3; i++) {
     beadIndices.push(i);
   }
 
   return (
-    <div className="space-y-3.5">
+    <div className="space-y-3">
       {/* شريط اختيار الذكر والهدف */}
-      <div className="bg-white/[0.04] backdrop-blur-xl border border-white/15 rounded-3xl p-4 sm:p-5 shadow-xl shadow-black/25 space-y-3.5">
+      <div className="bg-slate-900/90 border border-white/15 rounded-3xl p-4 sm:p-5 shadow-lg space-y-3">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-medium text-slate-400">اختر الذكر</span>
           <button
@@ -229,9 +239,9 @@ export default function TasbihPage() {
                 key={item.label}
                 type="button"
                 onClick={() => handleSelectPhrase(item)}
-                className={`px-3.5 py-2 rounded-full text-xs font-semibold backdrop-blur-md border transition ${
+                className={`px-3.5 py-2 rounded-full text-xs font-semibold border transition ${
                   isSelected
-                    ? "bg-emerald-500/25 text-emerald-200 border-emerald-400/40 shadow-sm"
+                    ? "bg-emerald-500/25 text-emerald-200 border-emerald-400/40"
                     : "bg-white/[0.04] text-slate-300 border-white/10 hover:bg-white/[0.08]"
                 }`}
               >
@@ -265,8 +275,8 @@ export default function TasbihPage() {
         </div>
       </div>
 
-      {/* بطاقة السبحة (حبة واحدة في كل سحبة) */}
-      <div className="bg-white/[0.04] backdrop-blur-xl border border-white/15 rounded-3xl p-5 sm:p-6 text-center shadow-2xl shadow-black/30 space-y-4">
+      {/* بطاقة السبحة */}
+      <div className="bg-slate-900/90 border border-white/15 rounded-3xl p-5 sm:p-6 text-center shadow-xl space-y-4">
         <div className="space-y-1">
           <p className="text-xl sm:text-2xl font-bold text-emerald-300">
             {phrase}
@@ -302,7 +312,7 @@ export default function TasbihPage() {
           </div>
         )}
 
-        <div className="inline-block bg-black/30 backdrop-blur-md border border-white/10 px-7 py-2.5 rounded-2xl">
+        <div className="inline-block bg-black/35 border border-white/10 px-7 py-2.5 rounded-2xl">
           <span className="text-4xl font-mono font-black text-white tracking-wider">
             {count}
           </span>
@@ -316,17 +326,17 @@ export default function TasbihPage() {
             onPointerUp={finishDrag}
             onPointerCancel={finishDrag}
             style={{ touchAction: "none" }}
-            className="relative h-24 sm:h-28 cursor-grab active:cursor-grabbing select-none overflow-hidden rounded-2xl bg-black/20 border border-white/[0.07]"
+            className="relative h-24 sm:h-28 cursor-grab active:cursor-grabbing select-none overflow-hidden rounded-2xl bg-black/25 border border-white/[0.08]"
           >
             <div className="absolute inset-x-3 top-1/2 -translate-y-1/2 h-[2px] bg-gradient-to-r from-transparent via-emerald-400/40 to-transparent" />
-            <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.9)]" />
+            <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-emerald-400" />
 
             <div
               style={{
-                transform: `translateX(${trackX}px)`,
+                transform: `translate3d(${trackX}px, 0, 0)`,
                 transition: isDragging
                   ? "none"
-                  : "transform 320ms cubic-bezier(0.22, 1, 0.36, 1)",
+                  : "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)",
               }}
               className="absolute inset-0 flex items-center justify-center"
             >
@@ -339,8 +349,8 @@ export default function TasbihPage() {
                   0,
                   1 - distanceFromCenter / (BEAD_SPACING * 2)
                 );
-                const scale = 0.72 + proximity * 0.42;
-                const opacity = 0.38 + proximity * 0.62;
+                const scale = 0.75 + proximity * 0.38;
+                const opacity = 0.42 + proximity * 0.58;
                 const isFocused = distanceFromCenter < BEAD_SPACING * 0.45;
                 const isMilestone =
                   hasTarget && beadIndex > 0 && beadIndex % target === 0;
@@ -356,23 +366,20 @@ export default function TasbihPage() {
                     }}
                     aria-label="تسبيح"
                     style={{
-                      transform: `translateX(${beadPosX}px) scale(${scale.toFixed(
+                      transform: `translate3d(${beadPosX}px, 0, 0) scale(${scale.toFixed(
                         3
                       )})`,
                       opacity: opacity.toFixed(2),
-                      transition: isDragging
-                        ? "opacity 120ms ease-out"
-                        : "transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 250ms ease-out",
                     }}
-                    className={`absolute w-14 h-14 rounded-full flex items-center justify-center ${
+                    className={`absolute w-14 h-14 rounded-full flex items-center justify-center transition-opacity duration-150 ${
                       isFocused
-                        ? "bg-gradient-to-br from-emerald-300/70 via-emerald-500/50 to-teal-900/80 backdrop-blur-md border-2 border-emerald-200/80 shadow-[0_0_24px_rgba(16,185,129,0.5)] z-10"
+                        ? "bg-gradient-to-br from-emerald-400/75 via-emerald-600/65 to-teal-950/90 border-2 border-emerald-200/80 z-10"
                         : isMilestone
-                        ? "bg-gradient-to-br from-amber-300/45 to-emerald-700/45 backdrop-blur-md border border-amber-200/50"
-                        : "bg-gradient-to-br from-white/[0.2] via-white/[0.06] to-slate-900/70 backdrop-blur-md border border-white/20"
+                        ? "bg-gradient-to-br from-amber-400/50 to-emerald-800/60 border border-amber-200/50"
+                        : "bg-gradient-to-br from-slate-700/80 to-slate-900/90 border border-white/15"
                     }`}
                   >
-                    <span className="w-2.5 h-2.5 rounded-full bg-white/45 -translate-x-1.5 -translate-y-1.5" />
+                    <span className="w-2.5 h-2.5 rounded-full bg-white/40 -translate-x-1.5 -translate-y-1.5" />
                   </button>
                 );
               })}
@@ -389,7 +396,7 @@ export default function TasbihPage() {
           <button
             type="button"
             onClick={handleStepOnce}
-            className="flex-1 max-w-[220px] bg-emerald-500/85 hover:bg-emerald-500 text-white py-3.5 rounded-full font-bold text-base backdrop-blur-md border border-emerald-300/25 shadow-lg shadow-emerald-950/40 transition active:scale-95"
+            className="flex-1 max-w-[220px] bg-emerald-500/85 hover:bg-emerald-500 text-white py-3.5 rounded-full font-bold text-base border border-emerald-300/25 shadow-md transition active:scale-95"
           >
             تسبيح
           </button>
@@ -397,7 +404,7 @@ export default function TasbihPage() {
           <button
             type="button"
             onClick={handleReset}
-            className={`px-5 py-3.5 rounded-full text-sm backdrop-blur-md border transition ${
+            className={`px-5 py-3.5 rounded-full text-sm border transition ${
               confirmReset
                 ? "bg-red-500/25 text-red-200 border-red-400/40 font-semibold"
                 : "bg-white/[0.05] hover:bg-white/[0.1] text-slate-300 border-white/10"

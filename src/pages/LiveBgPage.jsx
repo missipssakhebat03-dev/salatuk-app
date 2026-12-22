@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, memo } from "react";
 
 export const LIVE_BG_STORAGE_KEY = "salatuk_live_bg";
 export const LIVE_BG_SPEED_KEY = "salatuk_live_bg_speed";
@@ -25,58 +25,39 @@ const SPEEDS = {
   fast: { label: "أسرع", factor: 0.72 },
 };
 
+// عدد متوازن من النجوم للحفاظ على السلاسة على الهواتف
 const SCREEN_STARS = [
-  { top: "6%", left: "14%", size: 2.8, delay: "0s", dur: "3.6s", opacity: 0.95, sparkle: true },
-  { top: "10%", left: "53%", size: 2, delay: "1.4s", dur: "4.5s", opacity: 0.85, sparkle: false },
-  { top: "13%", left: "78%", size: 2.4, delay: "0.9s", dur: "4.4s", opacity: 0.9, sparkle: false },
-  { top: "16%", left: "29%", size: 2, delay: "2.3s", dur: "3.9s", opacity: 0.85, sparkle: false },
-  { top: "19%", left: "42%", size: 2.2, delay: "1.6s", dur: "3.9s", opacity: 0.85, sparkle: false },
-  { top: "22%", left: "6%", size: 2.4, delay: "1.8s", dur: "4.1s", opacity: 0.9, sparkle: false },
-  { top: "24%", left: "88%", size: 3.2, delay: "0.4s", dur: "4.8s", opacity: 1, sparkle: true },
-  { top: "29%", left: "22%", size: 2.4, delay: "2.1s", dur: "4.2s", opacity: 0.9, sparkle: false },
-  { top: "32%", left: "93%", size: 2, delay: "2.6s", dur: "3.7s", opacity: 0.85, sparkle: false },
-  { top: "36%", left: "63%", size: 2.2, delay: "1.2s", dur: "3.5s", opacity: 0.85, sparkle: false },
-  { top: "39%", left: "49%", size: 2.8, delay: "0.5s", dur: "4.6s", opacity: 0.95, sparkle: true },
-  { top: "42%", left: "10%", size: 2.6, delay: "2.7s", dur: "4.6s", opacity: 0.9, sparkle: false },
-  { top: "48%", left: "82%", size: 2.2, delay: "0.7s", dur: "4.1s", opacity: 0.85, sparkle: false },
-  { top: "51%", left: "57%", size: 2, delay: "1.9s", dur: "3.8s", opacity: 0.85, sparkle: false },
-  { top: "54%", left: "34%", size: 3, delay: "1.9s", dur: "4.5s", opacity: 1, sparkle: true },
-  { top: "58%", left: "91%", size: 2.4, delay: "1.3s", dur: "4.3s", opacity: 0.9, sparkle: false },
-  { top: "61%", left: "69%", size: 2.2, delay: "2.4s", dur: "3.8s", opacity: 0.85, sparkle: false },
-  { top: "64%", left: "44%", size: 2, delay: "0.8s", dur: "4.4s", opacity: 0.85, sparkle: false },
-  { top: "67%", left: "18%", size: 2.5, delay: "1.1s", dur: "4.3s", opacity: 0.9, sparkle: false },
-  { top: "73%", left: "86%", size: 2.9, delay: "0.3s", dur: "3.7s", opacity: 0.95, sparkle: true },
-  { top: "76%", left: "7%", size: 2.1, delay: "2.5s", dur: "4.1s", opacity: 0.85, sparkle: false },
-  { top: "79%", left: 48, size: 2.2, delay: "2.2s", dur: "4.7s", opacity: 0.85, sparkle: false },
-  { top: "82%", left: "64%", size: 2.5, delay: "1.0s", dur: "3.9s", opacity: 0.9, sparkle: false },
-  { top: "85%", left: "26%", size: 2.8, delay: "1.5s", dur: "4s", opacity: 0.95, sparkle: true },
-  { top: "90%", left: "74%", size: 2.1, delay: "0.6s", dur: "4.2s", opacity: 0.85, sparkle: false },
-  { top: "93%", left: "13%", size: 2.4, delay: "1.7s", dur: "4.5s", opacity: 0.9, sparkle: false },
-].map((s) => ({
-  ...s,
-  left: typeof s.left === "number" ? `${s.left}%` : s.left,
-}));
+  { top: "7%", left: "15%", size: 2.6, delay: "0s", dur: "3.8s", sparkle: true },
+  { top: "12%", left: "56%", size: 2.0, delay: "1.4s", dur: "4.5s", sparkle: false },
+  { top: "16%", left: "80%", size: 2.3, delay: "0.9s", dur: "4.4s", sparkle: false },
+  { top: "21%", left: "28%", size: 2.0, delay: "2.2s", dur: "4.0s", sparkle: false },
+  { top: "25%", left: "88%", size: 3.0, delay: "0.4s", dur: "4.8s", sparkle: true },
+  { top: "31%", left: "12%", size: 2.2, delay: "1.8s", dur: "4.2s", sparkle: false },
+  { top: "38%", left: "64%", size: 2.1, delay: "1.2s", dur: "3.8s", sparkle: false },
+  { top: "41%", left: "48%", size: 2.7, delay: "0.5s", dur: "4.6s", sparkle: true },
+  { top: "49%", left: "83%", size: 2.1, delay: "0.7s", dur: "4.1s", sparkle: false },
+  { top: "55%", left: "34%", size: 2.8, delay: "1.9s", dur: "4.5s", sparkle: true },
+  { top: "62%", left: "70%", size: 2.1, delay: "2.3s", dur: "3.9s", sparkle: false },
+  { top: "68%", left: "18%", size: 2.3, delay: "1.1s", dur: "4.3s", sparkle: false },
+  { top: "74%", left: "86%", size: 2.8, delay: "0.3s", dur: "3.8s", sparkle: true },
+  { top: "81%", left: "52%", size: 2.1, delay: "2.0s", dur: "4.5s", sparkle: false },
+  { top: "86%", left: "26%", size: 2.7, delay: "1.5s", dur: "4.0s", sparkle: true },
+  { top: "92%", left: "74%", size: 2.1, delay: "0.6s", dur: "4.2s", sparkle: false },
+];
 
 const BOX_STARS = [
-  { top: "18%", left: "12%", size: 2.4, delay: "0.2s", dur: "3.4s", opacity: 0.9, sparkle: true },
-  { top: "24%", left: "84%", size: 2, delay: "1.1s", dur: "4.1s", opacity: 0.8, sparkle: false },
-  { top: "52%", left: "22%", size: 1.9, delay: "1.9s", dur: "3.8s", opacity: 0.75, sparkle: false },
-  { top: "68%", left: "76%", size: 2.5, delay: "0.6s", dur: "4.3s", opacity: 0.9, sparkle: true },
-  { top: "78%", left: "44%", size: 1.8, delay: "2.4s", dur: "3.9s", opacity: 0.75, sparkle: false },
-  { top: "34%", left: "62%", size: 1.9, delay: "1.5s", dur: "4.0s", opacity: 0.8, sparkle: false },
+  { top: "18%", left: "14%", size: 2.3, delay: "0.2s", dur: "3.5s", sparkle: true },
+  { top: "30%", left: "82%", size: 1.9, delay: "1.1s", dur: "4.1s", sparkle: false },
+  { top: "66%", left: "76%", size: 2.4, delay: "0.6s", dur: "4.3s", sparkle: true },
+  { top: "76%", left: "32%", size: 1.8, delay: "2.2s", dur: "3.9s", sparkle: false },
 ];
 
 const PREVIEW_STARS = [
-  { top: "16%", left: "14%", size: 2.5, delay: "0s", dur: "3.2s", opacity: 0.95, sparkle: true },
-  { top: "24%", left: "36%", size: 1.8, delay: "1.1s", dur: "3.9s", opacity: 0.85, sparkle: false },
-  { top: "28%", left: "54%", size: 2.1, delay: "0.8s", dur: "3.8s", opacity: 0.85, sparkle: false },
-  { top: "19%", left: "70%", size: 1.9, delay: "1.7s", dur: "3.6s", opacity: 0.85, sparkle: false },
-  { top: "22%", left: "84%", size: 2.8, delay: "1.4s", dur: "3.5s", opacity: 0.95, sparkle: true },
-  { top: "64%", left: "12%", size: 1.9, delay: "2.1s", dur: "4.1s", opacity: 0.85, sparkle: false },
-  { top: "68%", left: "28%", size: 2.2, delay: "0.5s", dur: "4s", opacity: 0.85, sparkle: false },
-  { top: "58%", left: "52%", size: 2.6, delay: "1.2s", dur: "3.7s", opacity: 0.95, sparkle: true },
-  { top: "74%", left: "72%", size: 2.3, delay: "1.9s", dur: "3.4s", opacity: 0.9, sparkle: false },
-  { top: "66%", left: "88%", size: 2, delay: "0.4s", dur: "3.8s", opacity: 0.85, sparkle: false },
+  { top: "18%", left: "16%", size: 2.4, delay: "0s", dur: "3.4s", sparkle: true },
+  { top: "26%", left: "48%", size: 1.9, delay: "1.0s", dur: "3.9s", sparkle: false },
+  { top: "22%", left: "82%", size: 2.6, delay: "1.4s", dur: "3.6s", sparkle: true },
+  { top: "66%", left: "22%", size: 2.0, delay: "0.7s", dur: "4.0s", sparkle: false },
+  { top: "62%", left: "68%", size: 2.4, delay: "1.5s", dur: "3.8s", sparkle: true },
 ];
 
 function normalizeBgId(rawId) {
@@ -107,29 +88,28 @@ function readStoredMotion() {
   }
 }
 
-function StarGlyph({ star, durScaled, motionEnabled }) {
-  const baseStyle = {
+const StarGlyph = memo(function StarGlyph({ star, durScaled, motionEnabled }) {
+  const animStyle = {
     top: star.top,
     left: star.left,
-    opacity: motionEnabled ? undefined : (star.opacity ?? 0.9),
+    opacity: motionEnabled ? undefined : 0.9,
     animation: motionEnabled
       ? `${star.sparkle ? "sparkleStarGlow" : "whiteStarGlow"} ${durScaled}s ease-in-out ${star.delay} infinite`
       : "none",
   };
 
   if (star.sparkle) {
-    const px = Math.round(star.size * 4.4);
+    const px = Math.round(star.size * 4.2);
     return (
       <span
-        className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 will-change-transform flex items-center justify-center"
+        className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 flex items-center justify-center"
         style={{
-          ...baseStyle,
+          ...animStyle,
           width: `${px}px`,
           height: `${px}px`,
-          filter: "drop-shadow(0 0 7px rgba(255, 255, 255, 0.95))",
         }}
       >
-        <svg viewBox="0 0 24 24" className="w-full h-full fill-white">
+        <svg viewBox="0 0 24 24" className="w-full h-full fill-white opacity-95">
           <path d="M12 0L14.3 9.7L24 12L14.3 14.3L12 24L9.7 14.3L0 12L9.7 9.7L12 0Z" />
         </svg>
       </span>
@@ -138,27 +118,17 @@ function StarGlyph({ star, durScaled, motionEnabled }) {
 
   return (
     <span
-      className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full bg-white will-change-transform"
+      className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full bg-white"
       style={{
-        ...baseStyle,
+        ...animStyle,
         width: `${star.size}px`,
         height: `${star.size}px`,
-        boxShadow:
-          "0 0 8px rgba(255, 255, 255, 0.95), 0 0 16px rgba(255, 255, 255, 0.6)",
       }}
     />
   );
-}
+});
 
-/**
- * ضع هذا المكوّن داخل أي صندوق زجاجي لتظهر النجوم ونجوم (*) بوضوح داخله
- * مثال:
- * <div className="relative overflow-hidden bg-white/[0.04] backdrop-blur-xl ...">
- *   <StarFieldOverlay variant="box" />
- *   <div className="relative z-10">...محتوى الصندوق...</div>
- * </div>
- */
-export function StarFieldOverlay({
+export const StarFieldOverlay = memo(function StarFieldOverlay({
   variant = "screen",
   speed,
   motionEnabled,
@@ -199,35 +169,11 @@ export function StarFieldOverlay({
           motionEnabled={effectiveMotion}
         />
       ))}
-
-      <style>{`
-        @keyframes whiteStarGlow {
-          0%, 100% {
-            opacity: 0.35;
-            transform: translate(-50%, -50%) scale(0.85);
-          }
-          50% {
-            opacity: 1;
-            transform: translate(-50%, -50%) scale(1.28);
-          }
-        }
-
-        @keyframes sparkleStarGlow {
-          0%, 100% {
-            opacity: 0.4;
-            transform: translate(-50%, -50%) scale(0.75) rotate(0deg);
-          }
-          50% {
-            opacity: 1;
-            transform: translate(-50%, -50%) scale(1.32) rotate(18deg);
-          }
-        }
-      `}</style>
     </div>
   );
-}
+});
 
-export function LiveBackgroundCanvas({
+export const LiveBackgroundCanvas = memo(function LiveBackgroundCanvas({
   bgId = "emerald-corner-drops",
   speed = "normal",
   motionEnabled = true,
@@ -254,40 +200,31 @@ export function LiveBackgroundCanvas({
         }}
       />
 
-      {/* كتلة الظل الزمردي العلوية: تنساب نحو المنتصف وتلتقي وتنفصل */}
+      {/* كتلة الظل الزمردي العلوية: تدرج ناعم بدون فلتر ضبابي ثقيل على كامل الشاشة */}
       <div
-        className="absolute -top-28 -right-24 rounded-full blur-[95px] will-change-transform"
+        className="absolute -top-24 -right-24 rounded-full"
         style={{
-          width: isSoft ? "26rem" : "21rem",
-          height: isSoft ? "22rem" : "17rem",
+          width: isSoft ? "25rem" : "20rem",
+          height: isSoft ? "21rem" : "16rem",
           background:
-            "radial-gradient(circle, rgba(16, 185, 129, 0.24) 0%, rgba(6, 95, 70, 0.16) 55%, rgba(2, 6, 23, 0) 78%)",
+            "radial-gradient(circle, rgba(16, 185, 129, 0.22) 0%, rgba(6, 95, 70, 0.11) 48%, rgba(2, 6, 23, 0) 74%)",
           animation: motionEnabled
             ? `smoothEmeraldTop ${topDur}s cubic-bezier(0.4, 0, 0.2, 1) infinite`
             : "none",
         }}
       />
 
-      {/* كتلة الظل الزمردي السفلية: تتحرك من الأسفل لتندمج وتنفصل بهدوء */}
+      {/* كتلة الظل الزمردي السفلية */}
       <div
-        className="absolute -bottom-28 -left-24 rounded-full blur-[95px] will-change-transform"
+        className="absolute -bottom-24 -left-24 rounded-full"
         style={{
-          width: isSoft ? "26rem" : "21rem",
-          height: isSoft ? "22rem" : "17rem",
+          width: isSoft ? "25rem" : "20rem",
+          height: isSoft ? "21rem" : "16rem",
           background:
-            "radial-gradient(circle, rgba(20, 184, 166, 0.22) 0%, rgba(4, 120, 87, 0.15) 55%, rgba(2, 6, 23, 0) 78%)",
+            "radial-gradient(circle, rgba(20, 184, 166, 0.20) 0%, rgba(4, 120, 87, 0.10) 48%, rgba(2, 6, 23, 0) 74%)",
           animation: motionEnabled
             ? `smoothEmeraldBottom ${bottomDur}s cubic-bezier(0.4, 0, 0.2, 1) infinite`
             : "none",
-        }}
-      />
-
-      {/* طبقة زيتية علوية خفيفة تحافظ على صفاء النص والزجاج */}
-      <div
-        className="absolute inset-0"
-        style={{
-          background:
-            "linear-gradient(180deg, rgba(2, 6, 23, 0.32) 0%, rgba(2, 6, 23, 0.1) 50%, rgba(2, 6, 23, 0.36) 100%)",
         }}
       />
 
@@ -299,31 +236,53 @@ export function LiveBackgroundCanvas({
       />
 
       <style>{`
-        @keyframes smoothEmeraldTop {
+        @keyframes whiteStarGlow {
           0%, 100% {
-            transform: translate3d(0px, 0px, 0) scale(0.95);
-            opacity: 0.72;
+            opacity: 0.35;
+            transform: translate(-50%, -50%) scale(0.88);
           }
           50% {
-            transform: translate3d(-120px, 270px, 0) scale(1.22);
+            opacity: 1;
+            transform: translate(-50%, -50%) scale(1.22);
+          }
+        }
+
+        @keyframes sparkleStarGlow {
+          0%, 100% {
+            opacity: 0.4;
+            transform: translate(-50%, -50%) scale(0.8) rotate(0deg);
+          }
+          50% {
+            opacity: 1;
+            transform: translate(-50%, -50%) scale(1.25) rotate(15deg);
+          }
+        }
+
+        @keyframes smoothEmeraldTop {
+          0%, 100% {
+            transform: translate3d(0px, 0px, 0) scale(0.96);
+            opacity: 0.75;
+          }
+          50% {
+            transform: translate3d(-110px, 250px, 0) scale(1.18);
             opacity: 1;
           }
         }
 
         @keyframes smoothEmeraldBottom {
           0%, 100% {
-            transform: translate3d(0px, 0px, 0) scale(0.95);
-            opacity: 0.72;
+            transform: translate3d(0px, 0px, 0) scale(0.96);
+            opacity: 0.75;
           }
           50% {
-            transform: translate3d(120px, -270px, 0) scale(1.22);
+            transform: translate3d(110px, -250px, 0) scale(1.18);
             opacity: 1;
           }
         }
       `}</style>
     </div>
   );
-}
+});
 
 export default function LiveBgPage({
   selectedBg,
@@ -387,7 +346,7 @@ export default function LiveBgPage({
   return (
     <div className="h-full flex flex-col gap-2 overflow-hidden">
       {/* بطاقة معاينة حية وتحكم بالسرعة والحركة */}
-      <div className="shrink-0 bg-white/[0.04] backdrop-blur-xl border border-white/15 rounded-2xl p-3 shadow-xl shadow-black/25">
+      <div className="shrink-0 bg-slate-900/85 border border-white/15 rounded-2xl p-3 shadow-xl shadow-black/25">
         <div className="flex items-center justify-between gap-2 mb-2">
           <div>
             <h2 className="text-xs font-extrabold text-emerald-300">
@@ -434,7 +393,7 @@ export default function LiveBgPage({
         {/* معاينة ناعمة للظل الزمردي والنجوم البيضاء المتوهجة */}
         <div className="relative h-24 rounded-xl overflow-hidden border border-emerald-400/20 bg-[#020617] flex items-center justify-center">
           <div
-            className="absolute -top-8 -right-8 w-36 h-36 rounded-full blur-2xl will-change-transform"
+            className="absolute -top-8 -right-8 w-36 h-36 rounded-full"
             style={{
               background:
                 "radial-gradient(circle, rgba(16,185,129,0.42) 0%, rgba(2,6,23,0) 75%)",
@@ -444,7 +403,7 @@ export default function LiveBgPage({
             }}
           />
           <div
-            className="absolute -bottom-8 -left-8 w-36 h-36 rounded-full blur-2xl will-change-transform"
+            className="absolute -bottom-8 -left-8 w-36 h-36 rounded-full"
             style={{
               background:
                 "radial-gradient(circle, rgba(20,184,166,0.38) 0%, rgba(2,6,23,0) 75%)",
@@ -472,7 +431,7 @@ export default function LiveBgPage({
             }
           `}</style>
 
-          <span className="relative z-10 px-3 py-1 rounded-full bg-slate-950/65 backdrop-blur-md border border-emerald-400/20 text-[10px] font-bold text-emerald-200">
+          <span className="relative z-10 px-3 py-1 rounded-full bg-slate-950/80 border border-emerald-400/20 text-[10px] font-bold text-emerald-200">
             {currentItem.subtitle}
           </span>
         </div>

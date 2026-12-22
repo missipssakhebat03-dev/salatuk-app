@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, memo } from "react";
 import Header from "./components/Header";
 import Navbar from "./components/Navbar";
 import AdBanner from "./components/AdBanner";
@@ -103,6 +103,76 @@ function parseHoursMinutes(rawValue) {
   }
   return { hours, minutes };
 }
+
+function computeNextPrayerInfo(timings, now = new Date()) {
+  if (!timings) {
+    return { key: "", name: "", time: "", countdown: "--:--:--" };
+  }
+
+  let found = null;
+  for (const key of ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"]) {
+    const parsed = parseHoursMinutes(timings[key] || "");
+    if (!parsed) continue;
+
+    const prayerDate = new Date(now);
+    prayerDate.setHours(parsed.hours, parsed.minutes, 0, 0);
+    if (prayerDate > now) {
+      found = { key, date: prayerDate };
+      break;
+    }
+  }
+
+  if (!found) {
+    const parsedFajr = parseHoursMinutes(timings["Fajr"] || "05:30") || {
+      hours: 5,
+      minutes: 30,
+    };
+    const tomorrowFajr = new Date(now);
+    tomorrowFajr.setDate(tomorrowFajr.getDate() + 1);
+    tomorrowFajr.setHours(parsedFajr.hours, parsedFajr.minutes, 0, 0);
+    found = { key: "Fajr", date: tomorrowFajr };
+  }
+
+  const diff = Math.max(0, found.date - now);
+  const hrs = String(Math.floor(diff / 3600000)).padStart(2, "0");
+  const mins = String(Math.floor((diff % 3600000) / 60000)).padStart(2, "0");
+  const secs = String(Math.floor((diff % 60000) / 1000)).padStart(2, "0");
+
+  return {
+    key: found.key,
+    name: PRAYER_NAMES[found.key],
+    time: timings[found.key] || "",
+    countdown: `${hrs}:${mins}:${secs}`,
+  };
+}
+
+const NextPrayerCountdown = memo(function NextPrayerCountdown({ timings }) {
+  const [info, setInfo] = useState(() => computeNextPrayerInfo(timings));
+
+  useEffect(() => {
+    setInfo(computeNextPrayerInfo(timings));
+    if (!timings) return;
+
+    const timer = setInterval(() => {
+      setInfo(computeNextPrayerInfo(timings));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [timings]);
+
+  if (!info.name) return null;
+
+  return (
+    <p className="text-xs text-slate-300">
+      الصلاة القادمة:{" "}
+      <span className="font-bold text-emerald-200">{info.name}</span>{" "}
+      {info.countdown && info.countdown !== "--:--:--" ? (
+        <span dir="ltr" className="font-mono text-emerald-300">
+          ({info.countdown})
+        </span>
+      ) : null}
+    </p>
+  );
+});
 
 function readDeviceScreen() {
   const width = typeof window !== "undefined" ? window.innerWidth : 390;
@@ -258,6 +328,11 @@ export default function App() {
   const triggeredTodayRef = useRef(new Set());
   const activeDayRef = useRef("");
   const gpsInFlightRef = useRef(null);
+  const cityRef = useRef(city);
+
+  useEffect(() => {
+    cityRef.current = city;
+  }, [city]);
 
   useEffect(() => {
     const syncScreen = () => {
@@ -343,10 +418,16 @@ export default function App() {
 
   const stopAdhan = useCallback(() => {
     const audio = audioRef.current;
-    if (!audio) return;
-    audio.pause();
-    audio.currentTime = 0;
+    if (audio) {
+      audio.pause();
+      audio.currentTime = 0;
+    }
     setIsPlayingAdhan(false);
+    try {
+      window?.SalatukNative?.stopAdhan?.();
+    } catch {
+      // تجاهل في غير أندرويد
+    }
   }, []);
 
   const dismissAdhanAlert = useCallback(() => {
@@ -376,13 +457,17 @@ export default function App() {
 
   const playAdhanForPrayer = useCallback(
     async (prayerKey, customTimeLabel = "") => {
-      const prayerName = PRAYER_NAMES[prayerKey] || prayerKey;
+      const cleanKey = String(prayerKey || "").trim();
+      if (!cleanKey) return;
+
+      const prayerName = PRAYER_NAMES[cleanKey] || cleanKey;
+      const currentCity = cityRef.current;
       setShowIntro(false);
       setActiveAdhanAlert({
-        key: prayerKey,
+        key: cleanKey,
         name: prayerName,
         time: customTimeLabel,
-        city,
+        city: currentCity,
         timestamp: Date.now(),
       });
 
@@ -393,7 +478,7 @@ export default function App() {
         try {
           new Notification(`حان وقت ${prayerName}`, {
             body: customTimeLabel
-              ? `${prayerName} • ${customTimeLabel}${city ? ` (${city})` : ""}`
+              ? `${prayerName} • ${customTimeLabel}${currentCity ? ` (${currentCity})` : ""}`
               : `تنبيه مواقيت الصلاة - ${prayerName}`,
             silent: false,
           });
@@ -413,7 +498,7 @@ export default function App() {
         setAdhanAudioError("اضغط على زر تشغيل الأذان لتفعيل الصوت على الجهاز");
       }
     },
-    [city]
+    []
   );
 
   // فتح صفحة الأذان تلقائياً عند تشغيل التطبيق عبر إشعار/قفل الشاشة أو عودة الرؤية
@@ -425,6 +510,13 @@ export default function App() {
       }
     };
 
+    const onNativeAdhanEvent = (event) => {
+      const detail = event?.detail;
+      if (detail?.prayerKey) {
+        playAdhanForPrayer(detail.prayerKey, detail.time || "");
+      }
+    };
+
     consumeTrigger();
 
     const onVisibilityChange = () => {
@@ -433,8 +525,12 @@ export default function App() {
       }
     };
 
+    window.addEventListener("salatuk:openAdhan", onNativeAdhanEvent);
     document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("salatuk:openAdhan", onNativeAdhanEvent);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [playAdhanForPrayer]);
 
   // مزامنة مواقيت الصلاة مع منبهات أندرويد الأصلية لتعمل حتى عند إغلاق التطبيق أو انطفاء الشاشة
@@ -684,8 +780,8 @@ export default function App() {
       if (!active) return;
 
       if (!gpsCoords) {
-        if (city) {
-          await fetchPrayerTimes(city);
+        if (cityRef.current) {
+          await fetchPrayerTimes(cityRef.current);
         } else {
           setLoading(false);
         }
@@ -695,53 +791,25 @@ export default function App() {
     return () => {
       active = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [refreshGlobalGps, fetchPrayerTimes]);
 
   useEffect(() => {
-    if (!timings) return;
+    if (!timings) {
+      setNextPrayer({ key: "", name: "", time: "", countdown: "--:--:--" });
+      return;
+    }
 
-    const updateCountdown = () => {
-      const now = new Date();
-      let found = null;
-
-      for (const key of ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"]) {
-        const rawTime = timings[key] || "";
-        const [h, m] = rawTime.split(" ")[0].split(":").map(Number);
-        if (Number.isNaN(h) || Number.isNaN(m)) continue;
-
-        const prayerDate = new Date();
-        prayerDate.setHours(h, m, 0, 0);
-        if (prayerDate > now) {
-          found = { key, date: prayerDate };
-          break;
-        }
-      }
-
-      if (!found) {
-        const rawFajr = timings["Fajr"] || "05:30";
-        const [h, m] = rawFajr.split(" ")[0].split(":").map(Number);
-        const tomorrowFajr = new Date();
-        tomorrowFajr.setDate(tomorrowFajr.getDate() + 1);
-        tomorrowFajr.setHours(h, m, 0, 0);
-        found = { key: "Fajr", date: tomorrowFajr };
-      }
-
-      const diff = Math.max(0, found.date - now);
-      const hrs = String(Math.floor(diff / 3600000)).padStart(2, "0");
-      const mins = String(Math.floor((diff % 3600000) / 60000)).padStart(2, "0");
-      const secs = String(Math.floor((diff % 60000) / 1000)).padStart(2, "0");
-
-      setNextPrayer({
-        key: found.key,
-        name: PRAYER_NAMES[found.key],
-        time: timings[found.key],
-        countdown: `${hrs}:${mins}:${secs}`,
-      });
+    const syncPrayerSummary = () => {
+      const info = computeNextPrayerInfo(timings);
+      setNextPrayer((prev) =>
+        prev.key === info.key && prev.name === info.name && prev.time === info.time
+          ? prev
+          : { key: info.key, name: info.name, time: info.time, countdown: info.countdown }
+      );
     };
 
-    updateCountdown();
-    const timer = setInterval(updateCountdown, 1000);
+    syncPrayerSummary();
+    const timer = setInterval(syncPrayerSummary, 15000);
     return () => clearInterval(timer);
   }, [timings]);
 
@@ -789,7 +857,9 @@ export default function App() {
           hasDates={Boolean(dates.hijri && dates.gregorian)}
           error={error}
           nextPrayerName={nextPrayer.name}
-          nextPrayerCountdown={nextPrayer.countdown}
+          nextPrayerCountdown={
+            <NextPrayerCountdown timings={timings} />
+          }
           onRetry={() => fetchPrayerTimes(city)}
           {...pageProps}
         />
