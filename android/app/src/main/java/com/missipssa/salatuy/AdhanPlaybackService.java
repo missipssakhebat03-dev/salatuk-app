@@ -67,7 +67,13 @@ public class AdhanPlaybackService extends Service {
         }
 
         startAdhanPlayback();
-        return START_NOT_STICKY;
+        return START_STICKY;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        super.onTaskRemoved(rootIntent);
+        // Keep playing adhan even if the user swipes the app away from Recent Apps
     }
 
     private void startAdhanPlayback() {
@@ -189,6 +195,7 @@ public class AdhanPlaybackService extends Service {
                 .setContentTitle(title)
                 .setContentText(text)
                 .setContentIntent(openPendingIntent)
+                .setFullScreenIntent(openPendingIntent, true)
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "إيقاف", stopPendingIntent)
                 .setCategory(NotificationCompat.CATEGORY_ALARM)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)

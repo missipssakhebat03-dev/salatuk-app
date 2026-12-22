@@ -12,6 +12,7 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
@@ -41,11 +42,13 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
     private static final String KEY_ALARMS_JSON = "alarms_json";
     private static final String BRIDGE_TAG = "SalatukNativeBridgeAttached";
     private static final int FALLBACK_BOTTOM_OFFSET_DP = 68;
+    private static final int BANNER_NUDGE_UP_DP = 6; // ~2mm upward shift
 
     private BannerView bottomBanner;
     private String pendingPrayer = null;
     private String pendingTime = null;
     private boolean hasSlotBounds = false;
+    private boolean bannerHiddenByOverlay = false;
     private double lastSlotTopCss = 0.0;
     private double lastSlotHeightCss = 0.0;
     private int cachedNavBottomInset = 0;
@@ -56,6 +59,7 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
 
+        attachNativeBridge();
         UnityAds.initialize(getApplicationContext(), UNITY_GAME_ID, TEST_MODE, this);
         captureAdhanIntent(getIntent());
         scheduleBridgeAttachment();
@@ -65,6 +69,14 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
     public void onStart() {
         super.onStart();
         scheduleBridgeAttachment();
+        flushPendingAdhanToWebView();
+        applyBannerLayout();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        attachNativeBridge();
         flushPendingAdhanToWebView();
         applyBannerLayout();
     }
@@ -194,6 +206,23 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
         }
     }
 
+    private static int prayerBaseRequestCode(String key) {
+        switch (key) {
+            case "Fajr":
+                return 1100;
+            case "Dhuhr":
+                return 1200;
+            case "Asr":
+                return 1300;
+            case "Maghrib":
+                return 1400;
+            case "Isha":
+                return 1500;
+            default:
+                return 1900;
+        }
+    }
+
     public static void persistAlarmsJson(Context context, String jsonPayload) {
         if (context == null || jsonPayload == null) return;
         SharedPreferences prefs = context.getSharedPreferences(ALARM_PREFS, Context.MODE_PRIVATE);
@@ -252,7 +281,7 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
                 alarmIntent.putExtra("adhan", key);
                 alarmIntent.putExtra("time", timeStr);
 
-                int requestCode = 1000 + Math.abs((key + "_" + i).hashCode() % 8000);
+                int requestCode = prayerBaseRequestCode(key) + i;
                 int flags = PendingIntent.FLAG_UPDATE_CURRENT;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     flags |= PendingIntent.FLAG_IMMUTABLE;
@@ -314,6 +343,19 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
                 applyBannerLayout();
             });
         }
+
+        @JavascriptInterface
+        public void setBannerVisible(boolean visible) {
+            runOnUiThread(() -> {
+                bannerHiddenByOverlay = !visible;
+                if (bottomBanner != null) {
+                    bottomBanner.setVisibility(visible ? View.VISIBLE : View.GONE);
+                    if (visible) {
+                        applyBannerLayout();
+                    }
+                }
+            });
+        }
     }
 
     @Override
@@ -331,6 +373,8 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
             return;
         }
 
+        bottomBanner.setVisibility(bannerHiddenByOverlay ? View.GONE : View.VISIBLE);
+
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) bottomBanner.getLayoutParams();
         if (lp == null) {
             lp = new FrameLayout.LayoutParams(
@@ -342,16 +386,15 @@ public class MainActivity extends BridgeActivity implements IUnityAdsInitializat
         if (hasSlotBounds && getBridge() != null && getBridge().getWebView() != null) {
             WebView webView = getBridge().getWebView();
             float density = getResources().getDisplayMetrics().density;
-            float scale = webView.getScale() > 0 ? webView.getScale() : density;
 
             int[] webLoc = new int[2];
             webView.getLocationOnScreen(webLoc);
 
-            int slotTopPx = webLoc[1] + Math.round((float) (lastSlotTopCss * scale));
-            int slotHeightPx = Math.max(dpToPx(44), Math.round((float) (lastSlotHeightCss * scale)));
+            int slotTopPx = webLoc[1] + Math.round((float) (lastSlotTopCss * density));
+            int slotHeightPx = Math.max(dpToPx(44), Math.round((float) (lastSlotHeightCss * density)));
             int bannerHeightPx = bottomBanner.getHeight() > 0 ? bottomBanner.getHeight() : dpToPx(50);
 
-            int centeredTopPx = slotTopPx + Math.max(0, (slotHeightPx - bannerHeightPx) / 2);
+            int centeredTopPx = slotTopPx + Math.max(0, (slotHeightPx - bannerHeightPx) / 2) - dpToPx(BANNER_NUDGE_UP_DP);
             lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
             lp.topMargin = Math.max(0, centeredTopPx);
             lp.bottomMargin = 0;

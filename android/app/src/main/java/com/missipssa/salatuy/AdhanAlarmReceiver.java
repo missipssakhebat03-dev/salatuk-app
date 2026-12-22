@@ -31,36 +31,21 @@ public class AdhanAlarmReceiver extends BroadcastReceiver {
                     "salatuy:AdhanAlarmReceiverWakeLock"
             );
             wakeLock.setReferenceCounted(false);
-            wakeLock.acquire(10_000L);
+            wakeLock.acquire(5_000L);
         }
 
         try {
-            // 1. Start foreground playback service so Adhan plays reliably even if app is closed
+            // 1. Start foreground playback service (which posts full-screen intent to open MainActivity)
             try {
                 Intent serviceIntent = new Intent(appContext, AdhanPlaybackService.class);
                 serviceIntent.putExtra("adhan", prayerKey);
                 serviceIntent.putExtra("time", cleanTime);
                 ContextCompat.startForegroundService(appContext, serviceIntent);
             } catch (Exception ignored) {
-                // Keep proceeding to launch MainActivity
+                // Service start failure should not block daily alarm rescheduling
             }
 
-            // 2. Launch / bring MainActivity to front with Adhan extras
-            try {
-                Intent launchIntent = new Intent(appContext, MainActivity.class);
-                launchIntent.addFlags(
-                        Intent.FLAG_ACTIVITY_NEW_TASK
-                                | Intent.FLAG_ACTIVITY_SINGLE_TOP
-                                | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                );
-                launchIntent.putExtra("adhan", prayerKey);
-                launchIntent.putExtra("time", cleanTime);
-                appContext.startActivity(launchIntent);
-            } catch (Exception ignored) {
-                // Background launch may be restricted on some Android versions
-            }
-
-            // 3. Reschedule persisted daily prayer alarms for future days
+            // 2. Reschedule persisted daily prayer alarms for future days
             String savedJson = MainActivity.getPersistedAlarmsJson(appContext);
             if (savedJson != null && !savedJson.isEmpty()) {
                 MainActivity.scheduleDailyPrayerAlarms(appContext, savedJson);

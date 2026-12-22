@@ -6,19 +6,27 @@ import android.content.Intent;
 
 public class BootRescheduleReceiver extends BroadcastReceiver {
 
+    private static final String ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON";
+
     @Override
     public void onReceive(Context context, Intent intent) {
         if (context == null || intent == null) return;
 
         String action = intent.getAction();
-        if (!Intent.ACTION_BOOT_COMPLETED.equals(action)) {
+        boolean isBootAction = Intent.ACTION_BOOT_COMPLETED.equals(action)
+                || ACTION_QUICKBOOT_POWERON.equals(action);
+        if (!isBootAction) {
             return;
         }
 
-        Context appContext = context.getApplicationContext();
-        String savedJson = MainActivity.getPersistedAlarmsJson(appContext);
-        if (savedJson != null && !savedJson.trim().isEmpty()) {
-            MainActivity.scheduleDailyPrayerAlarms(appContext, savedJson);
+        try {
+            Context appContext = context.getApplicationContext();
+            String savedJson = MainActivity.getPersistedAlarmsJson(appContext);
+            if (savedJson != null && !savedJson.trim().isEmpty()) {
+                MainActivity.scheduleDailyPrayerAlarms(appContext, savedJson);
+            }
+        } catch (Exception ignored) {
+            // Avoid crashing during device startup if alarm scheduling is restricted
         }
     }
 }
