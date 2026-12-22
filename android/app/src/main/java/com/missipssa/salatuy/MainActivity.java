@@ -10,12 +10,16 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.location.LocationManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
@@ -43,6 +47,7 @@ import com.google.android.gms.ads.MobileAds;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
+import java.util.Locale;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -55,9 +60,11 @@ public class MainActivity extends BridgeActivity {
 
     private static final String ALARM_PREFS = "salatuk_alarm_prefs";
     private static final String KEY_ALARMS_JSON = "alarms_json";
+    private static final String PREFS_NAME = "salatuk_native_prefs";
+    private static final String KEY_PROMPTED_LOCATION_SETTINGS = "prompted_location_settings";
     private static final String BRIDGE_TAG = "SalatukNativeBridgeAttached";
-    private static final int FALLBACK_BOTTOM_OFFSET_DP = 80;
-    private static final int BANNER_NUDGE_UP_DP = 16; // move banner higher above navbar
+    private static final int FALLBACK_BOTTOM_OFFSET_DP = 88;
+    private static final int BANNER_NUDGE_UP_DP = 20; // move banner higher above navbar
 
     private static final int REQ_STARTUP_PERMISSIONS = 3001;
     private static final String COUNTDOWN_CHANNEL_ID = "salatuk_countdown_channel";
@@ -71,6 +78,21 @@ public class MainActivity extends BridgeActivity {
     private double lastSlotTopCss = 0.0;
     private double lastSlotHeightCss = 0.0;
     private int cachedNavBottomInset = 0;
+
+    private final Handler countdownHandler = new Handler(Looper.getMainLooper());
+    private long lastWebViewCountdownMs = 0L;
+    private final Runnable nativeCountdownTicker = new Runnable() {
+        @Override
+        public void run() {
+            if (!isFinishing() && !isDestroyed()) {
+                // Only drive countdown from persisted alarms if WebView hasn't pushed an update in the last 2.5s
+                if (System.currentTimeMillis() - lastWebViewCountdownMs > 2500L) {
+                    updateCountdownFromPersistedAlarms();
+                }
+            }
+            countdownHandler.postDelayed(this, 1000L);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -96,6 +118,8 @@ public class MainActivity extends BridgeActivity {
         scheduleBridgeAttachment();
         flushPendingAdhanToWebView();
         applyBannerLayout();
+        countdownHandler.removeCallbacks(nativeCountdownTicker);
+        countdownHandler.post(nativeCountdownTicker);
     }
 
     @Override
@@ -107,10 +131,14 @@ public class MainActivity extends BridgeActivity {
         attachNativeBridge();
         flushPendingAdhanToWebView();
         applyBannerLayout();
+        if (hasLocationPermission() && isDeviceLocationEnabled()) {
+            notifyWebViewLocationReady();
+        }
     }
 
     @Override
     public void onPause() {
+        countdownHandler.removeCallbacks(nativeCountdownTicker);
         if (bottomBanner != null) {
             bottomBanner.pause();
         }
@@ -126,9 +154,55 @@ public class MainActivity extends BridgeActivity {
         flushPendingAdhanToWebView();
     }
 
+    private boolean hasLocationPermission() {
+        boolean hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+        return hasFine || hasCoarse;
+    }
+
+    private boolean isDeviceLocationEnabled() {
+        LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+        if (lm == null) return true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return lm.isLocationEnabled();
+        }
+        boolean gps = false;
+        boolean net = false;
+        try {
+            gps = lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
+        } catch (Exception ignored) {
+        }
+        try {
+            net = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+        } catch (Exception ignored) {
+        }
+        return gps || net;
+    }
+
+    private void openLocationSettingsIfDisabledOnce() {
+        if (isDeviceLocationEnabled()) return;
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (prefs.getBoolean(KEY_PROMPTED_LOCATION_SETTINGS, false)) return;
+        prefs.edit().putBoolean(KEY_PROMPTED_LOCATION_SETTINGS, true).apply();
+        try {
+            startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void notifyWebViewLocationReady() {
+        if (getBridge() == null || getBridge().getWebView() == null) return;
+        WebView webView = getBridge().getWebView();
+        String script = "(function() {"
+                + "window.dispatchEvent(new CustomEvent('salatuk:locationReady'));"
+                + "})();";
+        webView.post(() -> webView.evaluateJavascript(script, null));
+    }
+
     /**
-     * Requests POST_NOTIFICATIONS (Android 13+) and runtime location permission on app entry
-     * without launching external Location Settings screens.
+     * Requests POST_NOTIFICATIONS (Android 13+) and runtime location permission on app entry.
      */
     private void requestNotificationAndLocationPermissionsOnEntry() {
         List<String> needed = new ArrayList<>();
@@ -140,11 +214,7 @@ public class MainActivity extends BridgeActivity {
             }
         }
 
-        boolean hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
-                == PackageManager.PERMISSION_GRANTED;
-        boolean hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
-                == PackageManager.PERMISSION_GRANTED;
-        if (!hasFine && !hasCoarse) {
+        if (!hasLocationPermission()) {
             needed.add(Manifest.permission.ACCESS_FINE_LOCATION);
             needed.add(Manifest.permission.ACCESS_COARSE_LOCATION);
         }
@@ -156,7 +226,8 @@ public class MainActivity extends BridgeActivity {
                     REQ_STARTUP_PERMISSIONS
             );
         } else {
-            showOrUpdateCountdownNotification("الصلاة القادمة", "جاري حساب الوقت المتبقي...");
+            openLocationSettingsIfDisabledOnce();
+            updateCountdownFromPersistedAlarms();
         }
     }
 
@@ -168,7 +239,11 @@ public class MainActivity extends BridgeActivity {
                     || ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                     == PackageManager.PERMISSION_GRANTED;
             if (notifGranted) {
-                showOrUpdateCountdownNotification("الصلاة القادمة", "جاري حساب الوقت المتبقي...");
+                updateCountdownFromPersistedAlarms();
+            }
+            if (hasLocationPermission()) {
+                openLocationSettingsIfDisabledOnce();
+                notifyWebViewLocationReady();
             }
         }
     }
@@ -190,6 +265,91 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private void updateCountdownFromPersistedAlarms() {
+        String json = getPersistedAlarmsJson(this);
+        if (json == null || json.trim().isEmpty()) {
+            showOrUpdateCountdownNotification("الصلاة القادمة", "--:--:--");
+            return;
+        }
+
+        try {
+            JSONArray items = new JSONArray(json);
+            long nowMs = System.currentTimeMillis();
+            Calendar nowCal = Calendar.getInstance();
+            nowCal.setTimeInMillis(nowMs);
+            int nowSec = nowCal.get(Calendar.HOUR_OF_DAY) * 3600
+                    + nowCal.get(Calendar.MINUTE) * 60
+                    + nowCal.get(Calendar.SECOND);
+            int daySec = 24 * 3600;
+
+            String bestName = null;
+            int bestDiffSec = Integer.MAX_VALUE;
+            String fajrName = null;
+            int fajrSec = -1;
+
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) continue;
+                String key = item.optString("key", "").trim();
+                String timeStr = item.optString("time", "").trim();
+                if (key.isEmpty() || timeStr.isEmpty() || "--:--".equals(timeStr)) continue;
+
+                String cleanTime = timeStr.split(" ")[0].trim();
+                String[] parts = cleanTime.split(":");
+                if (parts.length < 2) continue;
+
+                int hour = Integer.parseInt(parts[0].trim());
+                int minute = Integer.parseInt(parts[1].trim());
+                int secOfDay = hour * 3600 + minute * 60;
+
+                if ("Fajr".equals(key)) {
+                    fajrName = arabicPrayerName(key);
+                    fajrSec = secOfDay;
+                }
+
+                int diff = secOfDay - nowSec;
+                if (diff > 0 && diff < bestDiffSec) {
+                    bestDiffSec = diff;
+                    bestName = arabicPrayerName(key);
+                }
+            }
+
+            if (bestName == null && fajrSec >= 0) {
+                bestName = fajrName != null ? fajrName : "الفجر";
+                bestDiffSec = Math.max(0, (fajrSec + daySec) - nowSec);
+            }
+
+            if (bestName != null && bestDiffSec != Integer.MAX_VALUE) {
+                int h = bestDiffSec / 3600;
+                int m = (bestDiffSec % 3600) / 60;
+                int s = bestDiffSec % 60;
+                String formatted = String.format(Locale.US, "%02d:%02d:%02d", h, m, s);
+                showOrUpdateCountdownNotification(bestName, formatted);
+            } else {
+                showOrUpdateCountdownNotification("الصلاة القادمة", "--:--:--");
+            }
+        } catch (Exception ignored) {
+            showOrUpdateCountdownNotification("الصلاة القادمة", "--:--:--");
+        }
+    }
+
+    private static String arabicPrayerName(String key) {
+        switch (key) {
+            case "Fajr":
+                return "الفجر";
+            case "Dhuhr":
+                return "الظهر";
+            case "Asr":
+                return "العصر";
+            case "Maghrib":
+                return "المغرب";
+            case "Isha":
+                return "العشاء";
+            default:
+                return key;
+        }
+    }
+
     private void showOrUpdateCountdownNotification(String nextPrayerName, String timeRemainingText) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -197,6 +357,8 @@ public class MainActivity extends BridgeActivity {
                 return;
             }
         }
+
+        createCountdownNotificationChannel();
 
         String safePrayer = (nextPrayerName == null || nextPrayerName.trim().isEmpty())
                 ? "الصلاة القادمة"
@@ -220,8 +382,9 @@ public class MainActivity extends BridgeActivity {
 
         Notification notification = new NotificationCompat.Builder(this, COUNTDOWN_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                .setContentTitle("المتبقي لصلاة " + safePrayer)
+                .setContentTitle("المتبقي لصلاة " + safePrayer + " • " + safeTimeLeft)
                 .setContentText("الوقت المتبقي للأذان: " + safeTimeLeft)
+                .setSubText(safeTimeLeft)
                 .setContentIntent(openPendingIntent)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
@@ -466,7 +629,10 @@ public class MainActivity extends BridgeActivity {
     public class SalatukNativeBridge {
         @JavascriptInterface
         public void syncPrayerAlarms(String alarmsJson) {
-            runOnUiThread(() -> scheduleDailyPrayerAlarms(MainActivity.this, alarmsJson));
+            runOnUiThread(() -> {
+                scheduleDailyPrayerAlarms(MainActivity.this, alarmsJson);
+                updateCountdownFromPersistedAlarms();
+            });
         }
 
         @JavascriptInterface
@@ -505,7 +671,10 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void updateSalatCountdown(String nextPrayerName, String timeLeftText) {
-            runOnUiThread(() -> showOrUpdateCountdownNotification(nextPrayerName, timeLeftText));
+            runOnUiThread(() -> {
+                lastWebViewCountdownMs = System.currentTimeMillis();
+                showOrUpdateCountdownNotification(nextPrayerName, timeLeftText);
+            });
         }
     }
 
@@ -610,6 +779,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        countdownHandler.removeCallbacks(nativeCountdownTicker);
         if (bottomBanner != null) {
             bottomBanner.destroy();
             bottomBanner = null;
