@@ -8,6 +8,19 @@ const LIGHT_MOTES = [
   { cx: 188, cy: 130, r: 1.4, delay: "0.7s", dur: "2.8s" },
 ];
 
+function setNativeBannerHidden(hidden) {
+  const bridge = window?.SalatukNative;
+  try {
+    if (bridge && typeof bridge.setBannerVisible === "function") {
+      bridge.setBannerVisible(!hidden);
+    } else if (hidden && bridge && typeof bridge.setBannerSlotBounds === "function") {
+      bridge.setBannerSlotBounds(-9999, 0, 0);
+    }
+  } catch {
+    // تجاهل في حال عدم توفر الجسر الأصلي
+  }
+}
+
 export default function IntroPage({
   onFinish,
   city = "Makouda",
@@ -46,8 +59,12 @@ export default function IntroPage({
     }, 260);
   }, [onFinish]);
 
+  // إخفاء إعلان البنر أثناء عرض شاشة المقدمة وإعادته عند الإغلاق
   useEffect(() => {
+    setNativeBannerHidden(true);
+
     return () => {
+      setNativeBannerHidden(false);
       if (finishTimerRef.current) {
         clearTimeout(finishTimerRef.current);
       }

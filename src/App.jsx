@@ -768,7 +768,8 @@ export default function App() {
       refreshGlobalGps();
     };
     window.addEventListener("salatuk:locationReady", onLocationReady);
-    return () => window.removeEventListener("salatuk:locationReady", onLocationReady);
+    return () =>
+      window.removeEventListener("salatuk:locationReady", onLocationReady);
   }, [refreshGlobalGps]);
 
   const handleSelectCityOrCoords = useCallback(
@@ -907,13 +908,13 @@ export default function App() {
       />
 
       <main
-        className={`relative z-10 flex-1 basis-0 w-full max-w-md sm:max-w-lg mx-auto px-3 sm:px-4 pt-[calc(env(safe-area-inset-top)+4.25rem)] ${
+        className={`relative z-10 flex-1 basis-0 w-full max-w-md sm:max-w-lg mx-auto px-3 sm:px-4 ${
           screen.isCompact
-            ? "pb-[calc(env(safe-area-inset-bottom)+4.25rem)] gap-1"
-            : "pb-[calc(env(safe-area-inset-bottom)+4.75rem)] gap-2"
+            ? "pt-[calc(env(safe-area-inset-top)+5.75rem)] pb-[calc(env(safe-area-inset-bottom)+4.5rem)] gap-1.5"
+            : "pt-[calc(env(safe-area-inset-top)+6.25rem)] pb-[calc(env(safe-area-inset-bottom)+5rem)] gap-2.5"
         } flex flex-col justify-between min-h-0`}
       >
-        <div className="flex-1 basis-0 min-h-0 w-full flex flex-col overflow-y-auto overflow-x-hidden overscroll-contain">
+        <div className="flex-1 basis-0 min-h-0 w-full pt-0.5 pb-2 flex flex-col overflow-y-auto overflow-x-hidden overscroll-contain">
           {activeTab === "home" && (
             <HomePage
               locationCoords={locationCoords}
