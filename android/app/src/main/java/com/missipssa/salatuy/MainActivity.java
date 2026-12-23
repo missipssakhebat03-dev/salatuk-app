@@ -62,6 +62,10 @@ public class MainActivity extends BridgeActivity {
     private static final String KEY_ALARMS_JSON = "alarms_json";
     private static final String PREFS_NAME = "salatuk_native_prefs";
     private static final String KEY_PROMPTED_LOCATION_SETTINGS = "prompted_location_settings";
+    private static final String KEY_PROMPTED_EXACT_ALARM_SETTINGS = "prompted_exact_alarm_settings";
+    private static final String KEY_PROMPTED_FULL_SCREEN_INTENT = "prompted_full_screen_intent";
+    private static final String KEY_LAST_TRIGGERED_PRAYER_STAMP = "last_triggered_prayer_stamp";
+    private static final long MISSED_ADHAN_GRACE_WINDOW_MS = 20L * 60L * 1000L; // 20 minutes
     private static final String BRIDGE_TAG = "SalatukNativeBridgeAttached";
     private static final int FALLBACK_BOTTOM_OFFSET_DP = 88;
     private static final int BANNER_NUDGE_UP_DP = 20; // move banner higher above navbar
@@ -117,6 +121,7 @@ public class MainActivity extends BridgeActivity {
     public void onStart() {
         super.onStart();
         scheduleBridgeAttachment();
+        checkAndTriggerMissedPrayerAdhan(this);
         flushPendingAdhanToWebView();
         applyBannerLayout();
         countdownHandler.removeCallbacks(nativeCountdownTicker);
@@ -135,6 +140,11 @@ public class MainActivity extends BridgeActivity {
         if (hasLocationPermission() && isDeviceLocationEnabled()) {
             notifyWebViewLocationReady();
         }
+        String savedJson = getPersistedAlarmsJson(this);
+        if (savedJson != null && !savedJson.trim().isEmpty()) {
+            scheduleDailyPrayerAlarms(this, savedJson);
+        }
+        updateCountdownFromPersistedAlarms();
     }
 
     @Override
@@ -193,6 +203,67 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private boolean canScheduleExactPrayerAlarms() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return true;
+        }
+        AlarmManager alarmManager = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+        return alarmManager != null && alarmManager.canScheduleExactAlarms();
+    }
+
+    private void requestExactAlarmPermissionIfNeeded(boolean forcePrompt) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
+        if (canScheduleExactPrayerAlarms()) return;
+
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (!forcePrompt && prefs.getBoolean(KEY_PROMPTED_EXACT_ALARM_SETTINGS, false)) {
+            return;
+        }
+        prefs.edit().putBoolean(KEY_PROMPTED_EXACT_ALARM_SETTINGS, true).apply();
+
+        try {
+            Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private boolean canUseFullScreenPrayerAlerts() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return true;
+        }
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        return nm != null && nm.canUseFullScreenIntent();
+    }
+
+    private void requestFullScreenIntentPermissionIfNeeded(boolean forcePrompt) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return;
+        if (canUseFullScreenPrayerAlerts()) return;
+
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (!forcePrompt && prefs.getBoolean(KEY_PROMPTED_FULL_SCREEN_INTENT, false)) {
+            return;
+        }
+        prefs.edit().putBoolean(KEY_PROMPTED_FULL_SCREEN_INTENT, true).apply();
+
+        try {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT);
+            intent.setData(Uri.fromParts("package", getPackageName(), null));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception ignored) {
+            try {
+                Intent fallback = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                fallback.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(fallback);
+            } catch (Exception ignoredFallback) {
+            }
+        }
+    }
+
     private void notifyWebViewLocationReady() {
         if (getBridge() == null || getBridge().getWebView() == null) return;
         WebView webView = getBridge().getWebView();
@@ -203,7 +274,8 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
-     * Requests POST_NOTIFICATIONS (Android 13+) and runtime location permission on app entry.
+     * Requests POST_NOTIFICATIONS (Android 13+) and runtime location permission on app entry,
+     * then opens exact alarm and full-screen intent settings if disabled.
      */
     private void requestNotificationAndLocationPermissionsOnEntry() {
         List<String> needed = new ArrayList<>();
@@ -228,6 +300,8 @@ public class MainActivity extends BridgeActivity {
             );
         } else {
             openLocationSettingsIfDisabledOnce();
+            requestExactAlarmPermissionIfNeeded(false);
+            requestFullScreenIntentPermissionIfNeeded(false);
             updateCountdownFromPersistedAlarms();
         }
     }
@@ -246,6 +320,8 @@ public class MainActivity extends BridgeActivity {
                 openLocationSettingsIfDisabledOnce();
                 notifyWebViewLocationReady();
             }
+            requestExactAlarmPermissionIfNeeded(false);
+            requestFullScreenIntentPermissionIfNeeded(false);
         }
     }
 
@@ -397,6 +473,68 @@ public class MainActivity extends BridgeActivity {
         try {
             NotificationManagerCompat.from(this).notify(COUNTDOWN_NOTIFICATION_ID, notification);
         } catch (SecurityException ignored) {
+        }
+    }
+
+    public static void checkAndTriggerMissedPrayerAdhan(Context context) {
+        if (context == null) return;
+        String json = getPersistedAlarmsJson(context);
+        if (json == null || json.trim().isEmpty()) return;
+
+        try {
+            JSONArray items = new JSONArray(json);
+            long nowMs = System.currentTimeMillis();
+            Calendar nowCal = Calendar.getInstance();
+            nowCal.setTimeInMillis(nowMs);
+
+            String todayStamp = String.format(
+                    Locale.US,
+                    "%04d-%02d-%02d",
+                    nowCal.get(Calendar.YEAR),
+                    nowCal.get(Calendar.MONTH) + 1,
+                    nowCal.get(Calendar.DAY_OF_MONTH)
+            );
+
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String lastStamp = prefs.getString(KEY_LAST_TRIGGERED_PRAYER_STAMP, "");
+
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) continue;
+
+                String key = item.optString("key", "").trim();
+                String timeStr = item.optString("time", "").trim();
+                if (key.isEmpty() || timeStr.isEmpty() || "--:--".equals(timeStr)) continue;
+
+                String cleanTime = timeStr.split(" ")[0].trim();
+                String[] parts = cleanTime.split(":");
+                if (parts.length < 2) continue;
+
+                int hour = Integer.parseInt(parts[0].trim());
+                int minute = Integer.parseInt(parts[1].trim());
+
+                Calendar prayerCal = Calendar.getInstance();
+                prayerCal.setTimeInMillis(nowMs);
+                prayerCal.set(Calendar.HOUR_OF_DAY, hour);
+                prayerCal.set(Calendar.MINUTE, minute);
+                prayerCal.set(Calendar.SECOND, 0);
+                prayerCal.set(Calendar.MILLISECOND, 0);
+
+                long prayerMs = prayerCal.getTimeInMillis();
+                long elapsedMs = nowMs - prayerMs;
+                String triggerId = todayStamp + ":" + key;
+
+                if (elapsedMs >= 0L && elapsedMs <= MISSED_ADHAN_GRACE_WINDOW_MS && !triggerId.equals(lastStamp)) {
+                    prefs.edit().putString(KEY_LAST_TRIGGERED_PRAYER_STAMP, triggerId).apply();
+
+                    Intent serviceIntent = new Intent(context, AdhanPlaybackService.class);
+                    serviceIntent.putExtra("adhan", key);
+                    serviceIntent.putExtra("time", timeStr);
+                    ContextCompat.startForegroundService(context, serviceIntent);
+                    break;
+                }
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -659,9 +797,20 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void syncPrayerAlarms(String alarmsJson) {
             runOnUiThread(() -> {
+                requestExactAlarmPermissionIfNeeded(false);
                 scheduleDailyPrayerAlarms(MainActivity.this, alarmsJson);
                 updateCountdownFromPersistedAlarms();
             });
+        }
+
+        @JavascriptInterface
+        public void requestExactAlarmPermission() {
+            runOnUiThread(() -> requestExactAlarmPermissionIfNeeded(true));
+        }
+
+        @JavascriptInterface
+        public void requestFullScreenIntentPermission() {
+            runOnUiThread(() -> requestFullScreenIntentPermissionIfNeeded(true));
         }
 
         @JavascriptInterface

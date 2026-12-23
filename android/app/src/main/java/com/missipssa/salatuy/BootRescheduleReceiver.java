@@ -4,10 +4,13 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class BootRescheduleReceiver extends BroadcastReceiver {
 
     private static final String ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON";
+    private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -23,14 +26,24 @@ public class BootRescheduleReceiver extends BroadcastReceiver {
             return;
         }
 
-        try {
-            Context appContext = context.getApplicationContext();
-            String savedJson = MainActivity.getPersistedAlarmsJson(appContext);
-            if (savedJson != null && !savedJson.trim().isEmpty()) {
-                MainActivity.scheduleDailyPrayerAlarms(appContext, savedJson);
+        final Context appContext = context.getApplicationContext();
+        final PendingResult pendingResult = goAsync();
+
+        EXECUTOR.execute(() -> {
+            try {
+                String savedJson = MainActivity.getPersistedAlarmsJson(appContext);
+                if (savedJson != null && !savedJson.trim().isEmpty()) {
+                    MainActivity.scheduleDailyPrayerAlarms(appContext, savedJson);
+                    MainActivity.checkAndTriggerMissedPrayerAdhan(appContext);
+                }
+            } catch (Exception ignored) {
+                // Avoid crashing during device startup if alarm scheduling is restricted
+            } finally {
+                try {
+                    pendingResult.finish();
+                } catch (Exception ignored) {
+                }
             }
-        } catch (Exception ignored) {
-            // Avoid crashing during device startup if alarm scheduling is restricted
-        }
+        });
     }
 }
