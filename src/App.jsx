@@ -3,6 +3,7 @@ import Header from "./components/Header";
 import Navbar from "./components/Navbar";
 import AdBanner from "./components/AdBanner";
 import IntroPage from "./components/IntroPage";
+import SadaqaModal from "./components/SadaqaModal";
 import AdhanPage from "./pages/AdhanPage";
 import HomePage from "./pages/HomePage";
 import PrayerTimesPage from "./pages/PrayerTimesPage";
@@ -301,10 +302,10 @@ async function detectInitialCoords() {
 export default function App() {
   const [screen, setScreen] = useState(readDeviceScreen);
   const [showIntro, setShowIntro] = useState(true);
+  const [showSadaqa, setShowSadaqa] = useState(false);
 
-  const [activeTab, setActiveTab] = useState(() =>
-    safeGetStorage("salatuk_active_tab", "home")
-  );
+  // Always start on the home tab whenever the app is opened
+  const [activeTab, setActiveTab] = useState("home");
 
   const [liveBg, setLiveBg] = useState(() =>
     safeGetStorage(LIVE_BG_STORAGE_KEY, "emerald-corner-drops")
@@ -457,6 +458,13 @@ export default function App() {
     setActiveAdhanAlert(null);
   }, []);
 
+  const handleFinishIntro = useCallback(() => {
+    setShowIntro(false);
+    if (!activeAdhanAlert) {
+      setShowSadaqa(true);
+    }
+  }, [activeAdhanAlert]);
+
   const requestNotificationPermission = useCallback(async () => {
     if (typeof Notification === "undefined") {
       setNotificationPermission("unsupported");
@@ -486,6 +494,7 @@ export default function App() {
       const prayerName = PRAYER_NAMES[cleanKey] || cleanKey;
       const currentCity = cityRef.current;
       setShowIntro(false);
+      setShowSadaqa(false);
       setActiveAdhanAlert({
         key: cleanKey,
         name: prayerName,
@@ -871,7 +880,7 @@ export default function App() {
     >
       {showIntro && (
         <IntroPage
-          onFinish={() => setShowIntro(false)}
+          onFinish={handleFinishIntro}
           city={city}
           loading={loading}
           hasTimings={Boolean(timings)}
@@ -885,6 +894,11 @@ export default function App() {
           {...pageProps}
         />
       )}
+
+      <SadaqaModal
+        open={showSadaqa && !showIntro && !activeAdhanAlert}
+        onClose={() => setShowSadaqa(false)}
+      />
 
       <AdhanPage
         alert={activeAdhanAlert}
