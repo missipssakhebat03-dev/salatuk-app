@@ -246,19 +246,20 @@ public class MainActivity extends BridgeActivity {
         if (!forcePrompt && prefs.getBoolean(KEY_PROMPTED_FULL_SCREEN_INTENT, false)) {
             return;
         }
-        prefs.edit().putBoolean(KEY_PROMPTED_FULL_SCREEN_INTENT, true).apply();
 
         try {
             Intent intent = new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT);
             intent.setData(Uri.fromParts("package", getPackageName(), null));
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(intent);
+            prefs.edit().putBoolean(KEY_PROMPTED_FULL_SCREEN_INTENT, true).apply();
         } catch (Exception ignored) {
             try {
                 Intent fallback = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
                 fallback.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
                 fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 startActivity(fallback);
+                prefs.edit().putBoolean(KEY_PROMPTED_FULL_SCREEN_INTENT, true).apply();
             } catch (Exception ignoredFallback) {
             }
         }
