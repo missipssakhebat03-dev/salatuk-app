@@ -38,12 +38,16 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
+import com.google.android.gms.ads.AdError;
 import com.google.android.gms.ads.AdListener;
 import com.google.android.gms.ads.AdRequest;
 import com.google.android.gms.ads.AdSize;
 import com.google.android.gms.ads.AdView;
+import com.google.android.gms.ads.FullScreenContentCallback;
 import com.google.android.gms.ads.LoadAdError;
 import com.google.android.gms.ads.MobileAds;
+import com.google.android.gms.ads.rewarded.RewardedAd;
+import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
@@ -57,6 +61,8 @@ public class MainActivity extends BridgeActivity {
     // Your AdMob App ID: ca-app-pub-4996325273016793~9019111325 (also put in AndroidManifest.xml)
     // Official Google AdMob Android Banner test ad unit ID below; replace with your real Banner Ad Unit ID (".../") for release
     private static final String ADMOB_BANNER_AD_UNIT_ID = "ca-app-pub-3940256099942544/6300978111";
+    // Official Google AdMob Android Rewarded test ad unit ID below; replace with your real Rewarded Ad Unit ID for release
+    private static final String ADMOB_REWARDED_AD_UNIT_ID = "ca-app-pub-3940256099942544/5224354917";
 
     private static final String ALARM_PREFS = "salatuk_alarm_prefs";
     private static final String KEY_ALARMS_JSON = "alarms_json";
@@ -76,6 +82,8 @@ public class MainActivity extends BridgeActivity {
     private static final int COUNTDOWN_NOTIFICATION_ID = 4049;
 
     private AdView bottomBanner;
+    private RewardedAd rewardedAd;
+    private boolean isLoadingRewardedAd = false;
     private String pendingPrayer = null;
     private String pendingTime = null;
     private boolean hasSlotBounds = false;
@@ -111,7 +119,10 @@ public class MainActivity extends BridgeActivity {
         attachNativeBridge();
         MobileAds.initialize(this, initializationStatus -> {
             Log.d(TAG, "AdMob initialized");
-            runOnUiThread(this::loadBottomBanner);
+            runOnUiThread(() -> {
+                loadBottomBanner();
+                loadRewardedAd();
+            });
         });
         captureAdhanIntent(getIntent());
         scheduleBridgeAttachment();
@@ -794,6 +805,75 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private void loadRewardedAd() {
+        if (isFinishing() || isDestroyed() || isLoadingRewardedAd || rewardedAd != null) {
+            return;
+        }
+        isLoadingRewardedAd = true;
+        AdRequest adRequest = new AdRequest.Builder().build();
+        RewardedAd.load(
+                this,
+                ADMOB_REWARDED_AD_UNIT_ID,
+                adRequest,
+                new RewardedAdLoadCallback() {
+                    @Override
+                    public void onAdLoaded(@NonNull RewardedAd ad) {
+                        isLoadingRewardedAd = false;
+                        rewardedAd = ad;
+                        dispatchRewardedEvent("loaded", false);
+                    }
+
+                    @Override
+                    public void onAdFailedToLoad(@NonNull LoadAdError error) {
+                        isLoadingRewardedAd = false;
+                        rewardedAd = null;
+                        dispatchRewardedEvent("failed", false);
+                    }
+                }
+        );
+    }
+
+    private void showRewardedAdFromBridge() {
+        if (isFinishing() || isDestroyed()) return;
+        if (rewardedAd == null) {
+            loadRewardedAd();
+            dispatchRewardedEvent("unavailable", false);
+            return;
+        }
+
+        final boolean[] earnedReward = new boolean[] { false };
+        RewardedAd adToShow = rewardedAd;
+        rewardedAd = null;
+
+        adToShow.setFullScreenContentCallback(new FullScreenContentCallback() {
+            @Override
+            public void onAdDismissedFullScreenContent() {
+                dispatchRewardedEvent("closed", earnedReward[0]);
+                loadRewardedAd();
+            }
+
+            @Override
+            public void onAdFailedToShowFullScreenContent(@NonNull AdError adError) {
+                dispatchRewardedEvent("failed", false);
+                loadRewardedAd();
+            }
+        });
+
+        adToShow.show(this, rewardItem -> earnedReward[0] = true);
+    }
+
+    private void dispatchRewardedEvent(String status, boolean rewarded) {
+        if (getBridge() == null || getBridge().getWebView() == null) return;
+        WebView webView = getBridge().getWebView();
+        String jsStatus = JSONObject.quote(status);
+        String script = "(function() {"
+                + "window.dispatchEvent(new CustomEvent('salatuk:rewardedAd', {"
+                + "  detail: { status: " + jsStatus + ", rewarded: " + rewarded + " }"
+                + "}));"
+                + "})();";
+        webView.post(() -> webView.evaluateJavascript(script, null));
+    }
+
     public class SalatukNativeBridge {
         @JavascriptInterface
         public void syncPrayerAlarms(String alarmsJson) {
@@ -854,6 +934,16 @@ public class MainActivity extends BridgeActivity {
                 lastWebViewCountdownMs = System.currentTimeMillis();
                 showOrUpdateCountdownNotification(nextPrayerName, timeLeftText);
             });
+        }
+
+        @JavascriptInterface
+        public void loadRewardedAd() {
+            runOnUiThread(MainActivity.this::loadRewardedAd);
+        }
+
+        @JavascriptInterface
+        public void showRewardedAd() {
+            runOnUiThread(MainActivity.this::showRewardedAdFromBridge);
         }
     }
 
@@ -959,6 +1049,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         countdownHandler.removeCallbacks(nativeCountdownTicker);
+        rewardedAd = null;
         if (bottomBanner != null) {
             bottomBanner.destroy();
             bottomBanner = null;
