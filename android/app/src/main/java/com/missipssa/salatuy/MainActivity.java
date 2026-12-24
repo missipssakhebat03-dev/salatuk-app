@@ -58,11 +58,9 @@ import org.json.JSONObject;
 public class MainActivity extends BridgeActivity {
 
     private static final String TAG = "SalatukAdMob";
-    // Your AdMob App ID: ca-app-pub-4996325273016793~9019111325 (also put in AndroidManifest.xml)
-    // Official Google AdMob Android Banner test ad unit ID below; replace with your real Banner Ad Unit ID (".../") for release
-    private static final String ADMOB_BANNER_AD_UNIT_ID = "ca-app-pub-3940256099942544/6300978111";
-    // Official Google AdMob Android Rewarded test ad unit ID below; replace with your real Rewarded Ad Unit ID for release
-    private static final String ADMOB_REWARDED_AD_UNIT_ID = "ca-app-pub-3940256099942544/5224354917";
+    // AdMob App ID in AndroidManifest.xml: ca-app-pub-6370047857255908~4371886931
+    private static final String ADMOB_BANNER_AD_UNIT_ID = "ca-app-pub-6370047857255908/1745723593";
+    private static final String ADMOB_REWARDED_AD_UNIT_ID = "ca-app-pub-6370047857255908/6934471096";
 
     private static final String ALARM_PREFS = "salatuk_alarm_prefs";
     private static final String KEY_ALARMS_JSON = "alarms_json";
